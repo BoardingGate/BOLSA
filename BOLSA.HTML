@@ -870,12 +870,55 @@ const StatsBlock = ({ title, data, color, baseCurrency, type, dateRange, denomBa
     );
 };
 
-const EvolutionPanel = ({ items, baseCurrency, dailyHistory, benchmarks, benchmarkSince, filterType, filterText, filterDateStart, filterDateEnd }) => {
+function buildShadowSeries(indexPts, fxPts, cashflows) {
+    if (!indexPts || indexPts.length < 2) return [];
+    const fx = (fxPts && fxPts.length) ? fxPts : [{ t: 0, rate: 1 }];
+    const lastAt = (arr, t, key) => {
+        let v = null;
+        for (let i = 0; i < arr.length; i++) {
+            if (arr[i].t <= t) v = arr[i][key];
+            else break;
+        }
+        return v;
+    };
+    let units = 0;
+    let capital = 0;
+    const steps = [];
+    (cashflows || []).forEach(f => {
+        const level = lastAt(indexPts, f.t, 'level');
+        const rate = lastAt(fx, f.t, 'rate');
+        if (!(level > 0) || !(rate > 0)) return;
+        const px = level * rate;
+        if (f.cost > 0) {
+            units += f.cost / px;
+            capital += f.cost;
+        } else if (f.cost < 0 && capital > 0) {
+            const frac = Math.min(1, Math.abs(f.cost) / capital);
+            units *= (1 - frac);
+            capital = Math.max(0, capital + f.cost);
+        }
+        steps.push({ t: f.t, units });
+    });
+    const out = [];
+    indexPts.forEach(p => {
+        let u = 0;
+        for (let i = 0; i < steps.length; i++) { if (steps[i].t <= p.t) u = steps[i].units; else break; }
+        const rate = lastAt(fx, p.t, 'rate');
+        if (!(u > 0) || !(rate > 0)) return;
+        const iso = p.iso || (p.t ? new Date(p.t).toISOString().slice(0, 10) : '');
+        out.push([iso, Math.round(u * p.level * rate * 100) / 100]);
+    });
+    return out;
+}
+
+const EvolutionPanel = ({ items, baseCurrency, dailyHistory, benchmarks, benchmarkSince, filterType, filterText, filterDateStart, filterDateEnd, scriptUrl }) => {
     const [tab, setTab] = useState('evo');
     const [range, setRange] = useState('max');
     const [scale, setScale] = useState('eur');
     const [withDiv, setWithDiv] = useState(true);
     const [weightMode, setWeightMode] = useState('mkt');
+    const [refs, setRefs] = useState({ sp: [], ibex: [], fxUsd: [{ t: 0, rate: 1 }], fxEur: [{ t: 0, rate: 1 }], spSource: '', ibexSource: '', loading: false });
+    const bubbleRef = useRef(null);
     const [mapStatus, setMapStatus] = useState('idle');
     const [libTick, setLibTick] = useState(0);
     const lineRef = useRef(null);
@@ -1102,14 +1145,112 @@ const EvolutionPanel = ({ items, baseCurrency, dailyHistory, benchmarks, benchma
             const countryRows = Object.keys(countries).map(name => ({ name, value: r2(countries[name]) })).sort((a, b) => b.value - a.value);
             return {
                 emptyWindow, startISO: emptyWindow ? null : toISO(start), endISO: emptyWindow ? null : toISO(stop),
+                startMs, stopMs,
                 capitalSeries: cap, marketSeries: mkt, marketName, benchSeries, benchNote, note: bitsNote.join(' ') + indexNote,
                 kpis: { totalCost, totalMkt, totalDiv, result, ret, anySold },
                 filterLabel: bits.join(' · '),
                 comp, weightOf, countryRows,
-                fullActive, marketIsPath
+                fullActive, marketIsPath, scaleBase: base,
+                cashflows: flows.filter(f => f.cost).map(f => ({ t: f.t, cost: f.cost }))
             };
         }
     }, [items, dailyHistory, benchmarks, benchmarkSince, filterType, filterText, filterDateStart, filterDateEnd, range, scale, withDiv, weightMode]);
+
+    const firstIso = useMemo(() => {
+        let min = null;
+        (items || []).forEach(p => {
+            const dates = [];
+            if (p.buyDate) dates.push(String(p.buyDate).slice(0, 10));
+            (p.lots || []).forEach(l => { if (l && l.date) dates.push(String(l.date).slice(0, 10)); });
+            dates.forEach(s => { if (s && (!min || s < min)) min = s; });
+        });
+        return min || '2015-01-01';
+    }, [items]);
+
+    useEffect(() => {
+        let cancel = false;
+        const parseRow = (d, c) => {
+            const dt = parseISODate(String(d || '').slice(0, 10));
+            const level = parseFloat(c);
+            if (!dt || !(level > 0)) return null;
+            return { t: dt.getTime(), iso: toISO(dt), level };
+        };
+        (async () => {
+            setRefs(r => ({ ...r, loading: true }));
+            let sp = [];
+            let ibex = [];
+            let spSource = '';
+            let ibexSource = '';
+            if (scriptUrl) {
+                try {
+                    const join = scriptUrl.indexOf('?') >= 0 ? '&' : '?';
+                    const res = await fetch(scriptUrl + join + 'history=true&symbols=' + encodeURIComponent('^GSPC,^IBEX') + '&start=' + firstIso);
+                    const json = await res.json();
+                    if (json && Array.isArray(json['^GSPC'])) {
+                        const rows = json['^GSPC'].map(row => parseRow(row.d, row.c)).filter(Boolean);
+                        if (rows.length > 12) { sp = rows; spSource = 'Cierres mensuales de Yahoo, a través del Google Script.'; }
+                    }
+                    if (json && Array.isArray(json['^IBEX'])) {
+                        const rows = json['^IBEX'].map(row => parseRow(row.d, row.c)).filter(Boolean);
+                        if (rows.length > 12) { ibex = rows; ibexSource = 'Cierres mensuales de Yahoo, a través del Google Script.'; }
+                    }
+                } catch (e) {}
+            }
+            if (sp.length < 12) {
+                try {
+                    const csv = await (await fetch('https://cdn.jsdelivr.net/gh/datasets/s-and-p-500@master/data/data.csv')).text();
+                    sp = csv.split('\n').slice(1).map(line => { const bits = line.split(','); return parseRow(bits[0], bits[1]); }).filter(Boolean);
+                    spSource = 'Media mensual de referencia del dataset público datasets/s-and-p-500. No es el cierre de cada sesión.';
+                } catch (e) { sp = []; spSource = ''; }
+            }
+            const fxFrom = async (from, to) => {
+                if (from === to) return [{ t: 0, rate: 1 }];
+                const res = await fetch('https://api.frankfurter.dev/v1/' + firstIso + '..' + todayISO() + '?from=' + from + '&to=' + to);
+                if (!res.ok) throw new Error('fx');
+                const json = await res.json();
+                return Object.keys(json.rates || {}).sort().map(d => {
+                    const dt = parseISODate(d);
+                    const rate = json.rates[d] && json.rates[d][to];
+                    return dt && rate > 0 ? { t: dt.getTime(), rate } : null;
+                }).filter(Boolean);
+            };
+            let fxUsd = [{ t: 0, rate: 1 }];
+            let fxEur = [{ t: 0, rate: 1 }];
+            let fxOk = true;
+            try {
+                if (baseCurrency !== 'USD') fxUsd = await fxFrom('USD', baseCurrency);
+                if (baseCurrency !== 'EUR') fxEur = await fxFrom('EUR', baseCurrency);
+            } catch (e) { fxOk = false; }
+            if (cancel) return;
+            setRefs({
+                sp: sp.sort((a, b) => a.t - b.t),
+                ibex: ibex.sort((a, b) => a.t - b.t),
+                fxUsd: fxUsd.length ? fxUsd : [{ t: 0, rate: 1 }],
+                fxEur: fxEur.length ? fxEur : [{ t: 0, rate: 1 }],
+                spSource, ibexSource, loading: false, fxOk
+            });
+        })();
+        return () => { cancel = true; };
+    }, [scriptUrl, baseCurrency, firstIso]);
+
+    const shadows = useMemo(() => {
+        if (!model || !model.cashflows) return { sp: [], ibex: [] };
+        const canSp = refs.sp.length > 12 && (baseCurrency === 'USD' || (refs.fxOk !== false && refs.fxUsd.length > 1));
+        const canIb = refs.ibex.length > 12 && (baseCurrency === 'EUR' || (refs.fxOk !== false && refs.fxEur.length > 1));
+        const clip = (series) => series.filter(p => {
+            const dt = parseISODate(p[0]);
+            if (!dt || model.startMs == null) return false;
+            return dt.getTime() >= model.startMs && dt.getTime() <= model.stopMs;
+        });
+        let sp = canSp ? clip(buildShadowSeries(refs.sp, baseCurrency === 'USD' ? [{ t: 0, rate: 1 }] : refs.fxUsd, model.cashflows)) : [];
+        let ibex = canIb ? clip(buildShadowSeries(refs.ibex, baseCurrency === 'EUR' ? [{ t: 0, rate: 1 }] : refs.fxEur, model.cashflows)) : [];
+        if (scale === 'idx' && model.scaleBase) {
+            const sc = (series) => series.map(([d, v]) => [d, Math.round((v / model.scaleBase) * 1000) / 10]);
+            sp = sc(sp);
+            ibex = sc(ibex);
+        }
+        return { sp, ibex };
+    }, [model, refs, scale, baseCurrency]);
 
     useEffect(() => {
         if (typeof echarts !== 'undefined') return;
@@ -1126,6 +1267,18 @@ const EvolutionPanel = ({ items, baseCurrency, dailyHistory, benchmarks, benchma
                 data: model.capitalSeries, itemStyle: { color: '#94a3b8' }, lineStyle: { color: '#94a3b8', width: 1.6 }
             });
         }
+        if (shadows.sp.length) {
+            series.push({
+                name: 'S&P 500 (mismo dinero)', type: 'line', showSymbol: false, connectNulls: true,
+                data: shadows.sp, itemStyle: { color: '#c084fc' }, lineStyle: { color: '#c084fc', width: 1.6, type: 'dashed' }
+            });
+        }
+        if (shadows.ibex.length) {
+            series.push({
+                name: 'IBEX 35 (mismo dinero)', type: 'line', showSymbol: false, connectNulls: true,
+                data: shadows.ibex, itemStyle: { color: '#fbbf24' }, lineStyle: { color: '#fbbf24', width: 1.6, type: 'dashed' }
+            });
+        }
         if (model.marketSeries.length) {
             series.push({
                 name: model.marketName, type: 'line', showSymbol: model.marketSeries.filter(p => p[1] != null).length <= 24, symbolSize: 7,
@@ -1134,12 +1287,6 @@ const EvolutionPanel = ({ items, baseCurrency, dailyHistory, benchmarks, benchma
                 areaStyle: { color: 'rgba(37,99,235,0.14)' }
             });
         }
-        model.benchSeries.forEach(b => {
-            series.push({
-                name: b.name, type: 'scatter', data: b.data, symbolSize: 12, itemStyle: { color: b.color },
-                tooltip: { valueFormatter: (v) => formatN(v, 1) }
-            });
-        });
         if (!series.length) return null;
         const idx = scale === 'idx';
         return {
@@ -1184,7 +1331,7 @@ const EvolutionPanel = ({ items, baseCurrency, dailyHistory, benchmarks, benchma
             },
             series
         };
-    }, [model, scale, range, baseCurrency]);
+    }, [model, scale, range, baseCurrency, shadows]);
 
     useEffect(() => {
         if (tab !== 'evo' || !lineRef.current || !lineOption || typeof echarts === 'undefined') return;
@@ -1232,6 +1379,43 @@ const EvolutionPanel = ({ items, baseCurrency, dailyHistory, benchmarks, benchma
         window.addEventListener('resize', onResize);
         return () => { cancelled = true; window.removeEventListener('resize', onResize); donut.dispose(); if (map) map.dispose(); };
     }, [tab, model, baseCurrency, libTick]);
+
+    const bubbleOption = useMemo(() => {
+        const rows = model && model.comp ? model.comp : [];
+        const sum = rows.reduce((s, r) => s + model.weightOf(r), 0) || 1;
+        const data = rows.map(r => {
+            if (!(r.cost > 0)) return null;
+            const peso = (model.weightOf(r) / sum) * 100;
+            const ret = (r.result / r.cost) * 100;
+            return { name: r.ticker, value: [Math.round(peso * 10) / 10, Math.round(ret * 10) / 10, r.cost], itemStyle: { color: ret >= 0 ? 'rgba(74,222,128,0.9)' : 'rgba(248,113,113,0.9)' } };
+        }).filter(Boolean);
+        if (!data.length) return null;
+        const max = Math.max.apply(null, data.map(r => r.value[2]));
+        return {
+            backgroundColor: 'transparent', animation: false,
+            tooltip: {
+                trigger: 'item', backgroundColor: 'rgba(2,6,23,0.96)', borderColor: '#334155', textStyle: { color: '#e2e8f0', fontSize: 12 },
+                formatter: (p) => '<b>' + p.name + '</b><br/>Peso ' + formatN(p.value[0], 1) + ' %<br/>Coste ' + formatMoney(p.value[2], baseCurrency) + '<br/>Rentabilidad ' + (p.value[1] >= 0 ? '+' : '') + formatN(p.value[1], 1) + ' %'
+            },
+            grid: { left: 8, right: 12, top: 24, bottom: 32, containLabel: true },
+            xAxis: { type: 'value', name: 'Peso (%)', nameLocation: 'middle', nameGap: 26, nameTextStyle: { color: '#94a3b8', fontSize: 11 }, axisLabel: { color: '#94a3b8' }, splitLine: { lineStyle: { color: '#1e293b' } } },
+            yAxis: { type: 'value', name: 'Rentabilidad (%)', nameLocation: 'middle', nameGap: 42, nameTextStyle: { color: '#94a3b8', fontSize: 11 }, axisLabel: { color: '#94a3b8' }, splitLine: { lineStyle: { color: '#1e293b' } } },
+            series: [{
+                type: 'scatter', data, symbolSize: (val) => Math.max(14, Math.min(58, 14 + 44 * Math.sqrt((val[2] || 0) / max))),
+                label: { show: true, formatter: (p) => p.name, color: '#e2e8f0', fontSize: 10, position: 'top' },
+                markLine: { silent: true, symbol: 'none', lineStyle: { color: '#475569', type: 'dashed' }, data: [{ yAxis: 0 }], label: { show: false } }
+            }]
+        };
+    }, [model, baseCurrency]);
+
+    useEffect(() => {
+        if (tab !== 'comp' || !bubbleRef.current || !bubbleOption || typeof echarts === 'undefined') return;
+        const chart = echarts.init(bubbleRef.current);
+        chart.setOption(bubbleOption, true);
+        const onResize = () => chart.resize();
+        window.addEventListener('resize', onResize);
+        return () => { window.removeEventListener('resize', onResize); chart.dispose(); };
+    }, [tab, bubbleOption, libTick]);
 
     const tabBtn = (id, label) => (
         <button type="button" onClick={() => setTab(id)} className={`shrink-0 px-3 h-8 rounded-md text-[10px] font-bold uppercase ${tab === id ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}>{label}</button>
@@ -1295,12 +1479,20 @@ const EvolutionPanel = ({ items, baseCurrency, dailyHistory, benchmarks, benchma
                     </div>
                     {lineOption ? <div ref={lineRef} className="w-full h-[300px] md:h-[420px]" /> : <div className="text-xs text-slate-500 py-8 text-center">Sin puntos en este rango.</div>}
                     <p className="text-[11px] text-slate-500 leading-relaxed mt-2">{model.note}</p>
-                    <p className="text-[11px] text-slate-400 leading-relaxed mt-1">{model.benchNote}</p>
+                    <p className="text-[11px] text-slate-400 leading-relaxed mt-1">{refs.loading ? 'Buscando S&P 500 e IBEX…' : (
+                        (shadows.sp.length ? ('S&P 500: ' + refs.spSource + ' Se invierte en el índice el mismo importe de cada compra y se retira la misma proporción en cada venta. El cambio a ' + (baseCurrency || 'EUR') + ' es el histórico de Frankfurter. ') : 'S&P 500: no se ha podido cargar la serie de referencia. ')
+                        + (shadows.ibex.length ? ('IBEX 35: ' + refs.ibexSource + ' ') : 'IBEX 35: el navegador no puede leer Yahoo ni Stooq, y no hay una serie pública al día. Si vuelves a pegar y publicar el Google Script de Ajustes, pedirá los cierres mensuales. No se dibuja un histórico viejo. ')
+                        + 'El precio pasado de cada valor no se reconstruye: no hay cotizaciones históricas por acción. La línea gris es el capital aportado. Los puntos azules son el valor guardado. La comparación es el mismo flujo de dinero, en euros, no un índice suelto en base 100.'
+                    )}</p>
+                    {model.benchNote ? <p className="text-[11px] text-slate-500 leading-relaxed mt-1">{model.benchNote}</p> : null}
                 </div>
             )}
 
             {tab === 'comp' && (
                 <div>
+                    <h4 className="text-xs font-bold text-slate-300 uppercase mb-1">Peso, coste y rentabilidad</h4>
+                    <p className="text-[11px] text-slate-500 mb-2">Horizontal: peso en la selección. Vertical: rentabilidad con dividendos. Tamaño: coste. Verde es ganancia y rojo es pérdida.</p>
+                    {bubbleOption ? <div ref={bubbleRef} className="w-full h-[300px] md:h-[380px] mb-3" /> : null}
                     <div className="flex flex-wrap gap-2 items-center mb-2">
                         <div className="flex bg-slate-950 border border-slate-800 rounded-lg p-0.5">
                             {segBtn(weightMode === 'mkt', 'Valor de mercado', () => setWeightMode('mkt'))}
@@ -1318,7 +1510,8 @@ const EvolutionPanel = ({ items, baseCurrency, dailyHistory, benchmarks, benchma
                                     <th className="text-right font-bold py-2 px-2">Coste</th>
                                     <th className="text-right font-bold py-2 px-2">Mercado</th>
                                     <th className="text-right font-bold py-2 px-2">Dividendos</th>
-                                    <th className="text-right font-bold py-2 pl-2">Resultado</th>
+                                    <th className="text-right font-bold py-2 px-2">Resultado</th>
+                                    <th className="text-right font-bold py-2 pl-2">Rentabilidad</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -1336,7 +1529,8 @@ const EvolutionPanel = ({ items, baseCurrency, dailyHistory, benchmarks, benchma
                                             <td className="py-1.5 px-2 text-right text-slate-300">{formatMoney(r.cost, baseCurrency)}</td>
                                             <td className="py-1.5 px-2 text-right text-slate-200">{formatMoney(r.market, baseCurrency)}</td>
                                             <td className="py-1.5 px-2 text-right text-blue-300">{formatMoney(r.divs, baseCurrency)}</td>
-                                            <td className={`py-1.5 pl-2 text-right font-bold ${r.result >= 0 ? 'text-green-400' : 'text-red-400'}`}>{formatMoney(r.result, baseCurrency)}</td>
+                                            <td className={`py-1.5 px-2 text-right font-bold ${r.result >= 0 ? 'text-green-400' : 'text-red-400'}`}>{formatMoney(r.result, baseCurrency)}</td>
+                                            <td className={`py-1.5 pl-2 text-right font-bold ${r.result >= 0 ? 'text-green-400' : 'text-red-400'}`}>{r.cost > 0 ? ((r.result >= 0 ? '+' : '') + formatN((r.result / r.cost) * 100) + ' %') : '—'}</td>
                                         </tr>
                                     );
                                 })}
@@ -3868,7 +4062,42 @@ function doPost(e) {
   } finally { lock.releaseLock(); }
 }
 
+function fetchReferenceHistory(symbols, startStr) {
+  var allowed = { "^GSPC": true, "^IBEX": true };
+  var list = String(symbols || "^GSPC,^IBEX").split(",");
+  var start = new Date(startStr || "2000-01-01");
+  if (isNaN(start.getTime())) start = new Date("2000-01-01");
+  var period1 = Math.floor(start.getTime() / 1000);
+  var period2 = Math.floor(new Date().getTime() / 1000);
+  var out = {};
+  for (var i = 0; i < list.length; i++) {
+    var sym = list[i].replace(/^\s+|\s+$/g, "");
+    if (!allowed[sym]) continue;
+    var url = "https://query1.finance.yahoo.com/v8/finance/chart/" + encodeURIComponent(sym) + "?interval=1mo&period1=" + period1 + "&period2=" + period2;
+    try {
+      var res = UrlFetchApp.fetch(url, { method: "get", muteHttpExceptions: true, headers: { "User-Agent": "Mozilla/5.0" } });
+      if (res.getResponseCode() !== 200) continue;
+      var json = JSON.parse(res.getContentText());
+      var result = json.chart && json.chart.result && json.chart.result[0];
+      if (!result || !result.timestamp) continue;
+      var closes = result.indicators && result.indicators.quote && result.indicators.quote[0] ? result.indicators.quote[0].close : [];
+      var rows = [];
+      for (var k = 0; k < result.timestamp.length; k++) {
+        var c = closes[k];
+        if (c === null || c === undefined || !(c > 0)) continue;
+        var iso = Utilities.formatDate(new Date(result.timestamp[k] * 1000), "UTC", "yyyy-MM-dd");
+        rows.push({ d: iso, c: c });
+      }
+      out[sym] = rows;
+    } catch (err) {}
+  }
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+}
+
 function doGet(e) {
+   if (e.parameter.history === "true") {
+    return fetchReferenceHistory(e.parameter.symbols, e.parameter.start);
+   }
    if (e.parameter.anchor === "true" && e.parameter.ticker) {
     return fetchTradingViewAnchorData(e.parameter.ticker);
   }
@@ -9505,6 +9734,7 @@ const handleSellSubmit = () => {
                         filterText={filterText}
                         filterDateStart={filterDateStart}
                         filterDateEnd={filterDateEnd}
+                        scriptUrl={gScriptUrl ? simpleDecrypt(gScriptUrl) : ''}
                     />
                 </div>
             )}
