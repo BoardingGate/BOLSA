@@ -16726,8 +16726,60 @@ const InteractiveTour = ({ isOpen, onClose, activeTab, setActiveTab }) => {
 
 
 // =====================================================================
-// PESTAÑA AUDITAR: TOTALMENTE COHERENTE CON TARJETONES DE CARTERA
+// PESTAÑA AUDITAR: PANEL DE AUDITORÍA (resumen, concentración, posiciones, simulador y conclusiones)
+// Métricas 100% coherentes con los tarjetones de Cartera.
 // =====================================================================
+const auditClamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const auditLerp = (x, a, b) => auditClamp((x - a) / (b - a));
+const auditSafe = (v) => (Number.isFinite(v) ? v : 0);
+
+const auditRunScenario = (annualRate, years, pmt, initial) => {
+    const monthlyR = (annualRate / 100) / 12;
+    let balance = initial;
+    const values = [balance];
+    for (let y = 1; y <= years; y++) {
+        for (let m = 1; m <= 12; m++) {
+            balance = (balance * (1 + monthlyR)) + pmt;
+        }
+        values.push(Math.round(balance * 100) / 100);
+    }
+    return values;
+};
+
+const AUDIT_SEV = {
+    red:   { dot: 'bg-red-500',     box: 'border-red-500/30 bg-red-500/5',         text: 'text-red-300',     label: 'CRÍTICO' },
+    amber: { dot: 'bg-amber-400',   box: 'border-amber-500/30 bg-amber-500/5',     text: 'text-amber-300',   label: 'AVISO' },
+    blue:  { dot: 'bg-blue-400',    box: 'border-blue-500/30 bg-blue-500/5',       text: 'text-blue-300',    label: 'INFO' },
+    green: { dot: 'bg-emerald-400', box: 'border-emerald-500/30 bg-emerald-500/5', text: 'text-emerald-300', label: 'OK' }
+};
+
+const AuditSection = ({ id, icon, title, subtitle, right, children }) => (
+    <section id={id} className="bg-slate-900/60 rounded-2xl border border-slate-800 shadow-xl scroll-mt-24">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 md:px-5 pt-4 md:pt-5 pb-3 border-b border-slate-800/80">
+            <div className="flex items-start gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-slate-800/80 border border-slate-700 flex items-center justify-center text-emerald-400 shrink-0">{icon}</div>
+                <div className="min-w-0">
+                    <h3 className="text-sm font-bold uppercase tracking-wider text-slate-100">{title}</h3>
+                    {subtitle && <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">{subtitle}</p>}
+                </div>
+            </div>
+            {right}
+        </div>
+        <div className="p-4 md:p-5">{children}</div>
+    </section>
+);
+
+const AuditKpi = ({ label, value, sub, tone = 'text-slate-100', accent = 'border-l-slate-600', icon, hero }) => (
+    <div className={`bg-slate-900/70 rounded-xl border border-slate-800 border-l-4 ${accent} ${hero ? 'p-5' : 'p-4'} flex flex-col gap-1 min-w-0`}>
+        <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{label}</span>
+            {icon && <span className="text-slate-500 shrink-0">{icon}</span>}
+        </div>
+        <div className={`font-black font-mono leading-tight ${hero ? 'text-xl sm:text-2xl xl:text-3xl' : 'text-base sm:text-lg'} ${tone}`}>{value}</div>
+        {sub && <div className="text-[11px] text-slate-400 font-mono leading-snug">{sub}</div>}
+    </div>
+);
+
 const AuditTab = ({ portfolio, baseCurrency }) => {
     // Sincronización con filtros de Cartera
     const [filterText] = usePersistentState('bg_port_filter_text', '');
@@ -16744,44 +16796,34 @@ const AuditTab = ({ portfolio, baseCurrency }) => {
     const [manualBaseRate, setManualBaseRate] = usePersistentState('bg_audit_manual_base_rate', null);
     const [manualInitialCap, setManualInitialCap] = usePersistentState('bg_audit_manual_initial_cap', null);
 
-    // Estados de tooltips flotantes
-    const [scatterTooltip, setScatterTooltip] = useState(null);
-    const [simTooltip, setSimTooltip] = useState(null);
+    // Estado de interacción (solo visual)
+    const [selIdx, setSelIdx] = useState(null);
+    const [hoverIdx, setHoverIdx] = useState(null);
+    const [simIdx, setSimIdx] = useState(null);
+    const [sortKey, setSortKey] = useState('weightPct');
+    const [sortDir, setSortDir] = useState('desc');
+    const [vw, setVw] = useState(typeof window !== 'undefined' ? window.innerWidth : 1200);
+    useEffect(() => {
+        const onResize = () => setVw(window.innerWidth);
+        window.addEventListener('resize', onResize);
+        return () => window.removeEventListener('resize', onResize);
+    }, []);
+    const isMobile = vw < 640;
 
     const f2 = (v) => formatN(v, 2);
-
-    // Posicionamiento inteligente anti-desborde
-    const getSmartPlacement = (tt) => {
-        if (!tt) return { style: {}, className: "" };
-        const isNearTop = tt.y < 150;
-        const isNearLeft = tt.x < 150;
-        const isNearRight = tt.cWidth && (tt.x > tt.cWidth - 170);
-
-        let transformClass = "transform ";
-        let left = tt.x;
-        let top = tt.y;
-
-        if (isNearLeft) {
-            left = Math.max(12, tt.x - 10);
-            transformClass += "translate-x-0 ";
-        } else if (isNearRight) {
-            left = Math.min(tt.cWidth - 12, tt.x + 10);
-            transformClass += "-translate-x-full ";
-        } else {
-            transformClass += "-translate-x-1/2 ";
-        }
-
-        if (isNearTop) {
-            transformClass += "translate-y-0 mt-4";
-        } else {
-            transformClass += "-translate-y-full -mt-4";
-        }
-
-        return {
-            style: { left: `${left}px`, top: `${top}px` },
-            className: transformClass.trim()
-        };
+    const f1 = (v) => formatN(v, 1);
+    const sgn = (v) => (v >= 0 ? '+' : '') + formatN(v, 2);
+    const fm = (v) => formatMoney(v, baseCurrency);
+    const sgnM = (v) => (v >= 0 ? '+' : '') + formatMoney(v, baseCurrency);
+    const fShort = (v) => {
+        const a = Math.abs(v);
+        if (a >= 1e6) return (v / 1e6).toFixed(1).replace('.', ',') + 'M';
+        if (a >= 1e3) return (v / 1e3).toFixed(0) + 'k';
+        return v.toFixed(0);
     };
+    const goTo = (id) => { const el = document.getElementById(id); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+
+    const isOnlyActive = filterType === 'active';
 
     // 1. Filtrado de activos según filtros de Cartera
     const auditedPositions = useMemo(() => {
@@ -16791,7 +16833,7 @@ const AuditTab = ({ portfolio, baseCurrency }) => {
             if (filterType === 'sold' && !p.sellDate) return false;
             if (filterText) {
                 const txt = filterText.toUpperCase();
-                const matchTicker = p.ticker.toUpperCase().includes(txt);
+                const matchTicker = (p.ticker || '').toUpperCase().includes(txt);
                 const matchName = (p.name || '').toUpperCase().includes(txt);
                 const matchGroup = (p.group || '').toUpperCase().includes(txt);
                 if (!matchTicker && !matchName && !matchGroup) return false;
@@ -16804,7 +16846,7 @@ const AuditTab = ({ portfolio, baseCurrency }) => {
         });
     }, [portfolio, filterText, filterDateStart, filterDateEnd, filterType, hideInactive]);
 
-    // 2. Métricas de Cartera Activa (IDÉNTICO A LA FÓRMULA DEL TARJETÓN DE CARTERA)
+    // 2. Métricas de Cartera (IDÉNTICO A LA FÓRMULA DEL TARJETÓN DE CARTERA)
     const rawMetrics = useMemo(() => {
         let totalCost = 0;
         let totalVal = 0;
@@ -16815,13 +16857,13 @@ const AuditTab = ({ portfolio, baseCurrency }) => {
             const isS = !!p.sellDate;
             const curP = isS ? p.sellPrice : (p.isIndex ? p.currentPrice / (p.indexDivisor || 1) : p.currentPrice);
             const curF = isS ? p.sellFx : (p.isIndex ? p.buyFx : p.currentFx);
-            const cost = (p.buyPrice * p.shares * p.buyFx) + (p.feesIncludedInPrice ? 0 : (p.fees || 0)) + (p.adjustments || 0);
-            const val = (curP * p.shares * curF) - (isS ? (p.sellFeesIncludedInPrice ? 0 : (p.sellFees || 0)) + (p.sellAdjustments || 0) : 0);
+            const cost = auditSafe((p.buyPrice * p.shares * p.buyFx) + (p.feesIncludedInPrice ? 0 : (p.fees || 0)) + (p.adjustments || 0));
+            const val = auditSafe((curP * p.shares * curF) - (isS ? (p.sellFeesIncludedInPrice ? 0 : (p.sellFees || 0)) + (p.sellAdjustments || 0) : 0));
             const divs = (p.dividends || []).reduce((a, b) => a + (parseFloat(b.net) || 0), 0);
             const plTotal = (val - cost) + divs;
             const retPct = cost > 0 ? (plTotal / cost) * 100 : 0;
             const days = calculateDays(p.buyDate, p.sellDate || new Date());
-            const annualRet = calcReturns(cost, val + divs, days).annual;
+            const annualRet = auditSafe(calcReturns(cost, val + divs, days).annual);
 
             totalCost += cost;
             totalVal += val;
@@ -16829,41 +16871,31 @@ const AuditTab = ({ portfolio, baseCurrency }) => {
             weightedDays += (days * cost);
 
             return {
-                ticker: p.ticker,
-                name: p.name,
-                cost,
-                val,
-                divs,
-                plTotal,
-                retPct,
-                annualRet,
-                days
+                ticker: p.ticker || '?',
+                name: p.name || '',
+                group: (p.group || '').trim() || 'Sin grupo',
+                isSold: isS,
+                cost, val, divs, plTotal, retPct, annualRet, days
             };
         });
 
         const totalPl = (totalVal - totalCost) + totalDivs;
         const totalPlPct = totalCost > 0 ? (totalPl / totalCost) * 100 : 0;
-
-        // Días medios ponderados por coste (Idéntico a PortfolioTab)
         const avgPortfolioDays = totalCost > 0 ? (weightedDays / totalCost) : 0;
-        
-        // Tasa Anualizada Global idéntica al tarjetón de Cartera: calcReturns(inv, cur + divN, avgD).annual
-        const globalAnnualReturn = calcReturns(totalCost, totalVal + totalDivs, avgPortfolioDays).annual;
+        const globalAnnualReturn = auditSafe(calcReturns(totalCost, totalVal + totalDivs, avgPortfolioDays).annual);
 
         const itemsWithWeight = items.map(item => ({
             ...item,
-            weightPct: totalVal > 0 ? (item.val / totalVal) * 100 : 0
+            weightPct: totalVal > 0 ? (item.val / totalVal) * 100 : 0,
+            contribPp: totalCost > 0 ? (item.plTotal / totalCost) * 100 : 0
         }));
 
         return {
             items: itemsWithWeight,
-            totalCost,
-            totalVal,
-            totalDivs,
-            totalPl,
-            totalPlPct,
+            totalCost, totalVal, totalDivs, totalPl, totalPlPct,
             count: auditedPositions.length,
-            globalAnnualReturn: globalAnnualReturn // <-- Exactamente igual al tarjetón de Cartera
+            avgPortfolioDays,
+            globalAnnualReturn
         };
     }, [auditedPositions]);
 
@@ -16872,7 +16904,6 @@ const AuditTab = ({ portfolio, baseCurrency }) => {
         if (auditedPositions.length === 0) {
             return { avgCap: 0, profit: 0, diffDays: 1, roi: 0, annualRoi: 0 };
         }
-
         const sortedByBuy = [...auditedPositions].sort((a, b) => new Date(a.buyDate) - new Date(b.buyDate));
         const firstDate = new Date(sortedByBuy[0].buyDate);
         let lastDate = new Date();
@@ -16885,7 +16916,7 @@ const AuditTab = ({ portfolio, baseCurrency }) => {
         let totalProfit = 0;
 
         auditedPositions.forEach(p => {
-            const cost = (p.buyPrice * p.shares * p.buyFx) + (p.feesIncludedInPrice ? 0 : (p.fees || 0)) + (p.adjustments || 0);
+            const cost = auditSafe((p.buyPrice * p.shares * p.buyFx) + (p.feesIncludedInPrice ? 0 : (p.fees || 0)) + (p.adjustments || 0));
             const endDate = p.sellDate ? new Date(p.sellDate) : new Date();
             const daysHeld = Math.max(0, (endDate - new Date(p.buyDate)) / (1000 * 60 * 60 * 24));
             weightedSum += (cost * daysHeld);
@@ -16893,23 +16924,19 @@ const AuditTab = ({ portfolio, baseCurrency }) => {
             const isS = !!p.sellDate;
             const curP = isS ? p.sellPrice : (p.isIndex ? p.currentPrice / (p.indexDivisor || 1) : p.currentPrice);
             const curF = isS ? p.sellFx : (p.isIndex ? p.buyFx : p.currentFx);
-            const vF = (curP * p.shares * curF) - (isS ? (p.sellFeesIncludedInPrice ? 0 : (p.sellFees || 0)) + (p.sellAdjustments || 0) : 0);
+            const vF = auditSafe((curP * p.shares * curF) - (isS ? (p.sellFeesIncludedInPrice ? 0 : (p.sellFees || 0)) + (p.sellAdjustments || 0) : 0));
             const divs = (p.dividends || []).reduce((acc, d) => acc + (parseFloat(d.net) || 0), 0);
             totalProfit += (vF - cost) + divs;
         });
 
         const avgCap = weightedSum / totalPeriodDays;
         const roi = avgCap > 0 ? (totalProfit / avgCap) * 100 : 0;
-        const annualRoi = totalPeriodDays > 0 ? ((Math.pow(1 + roi / 100, 365.25 / totalPeriodDays) - 1) * 100) : 0;
+        const annualRoi = totalPeriodDays > 0 ? auditSafe((Math.pow(1 + roi / 100, 365.25 / totalPeriodDays) - 1) * 100) : 0;
 
         return { avgCap, profit: totalProfit, diffDays: totalPeriodDays, roi, annualRoi };
     }, [auditedPositions]);
 
-    const isOnlyActive = filterType === 'active';
-
-    // Selección de métricas:
-    // Si es "active" -> Coste real y Tasa anual del tarjetón de Cartera.
-    // Si es "all" o "sold" -> Capital medio circulante y Rentabilidad anual del cuadro histórico.
+    // Selección de métricas (Cartera activa -> tarjetón; Todas/Vendidas -> cuadro histórico)
     const displayCapitalInvertido = isOnlyActive ? rawMetrics.totalCost : histMetrics.avgCap;
     const displayTotalPl = isOnlyActive ? rawMetrics.totalPl : histMetrics.profit;
     const displayValoracionActual = isOnlyActive ? rawMetrics.totalVal : (histMetrics.avgCap + histMetrics.profit);
@@ -16926,558 +16953,871 @@ const AuditTab = ({ portfolio, baseCurrency }) => {
     const simulationData = useMemo(() => {
         const years = Math.max(1, parseInt(horizonYears) || 1);
         const pmt = Math.max(0, parseFloat(monthlyContribution) || 0);
-
-        const runScenario = (annualRate) => {
-            const r = annualRate / 100;
-            const monthlyR = r / 12;
-            let balance = initialCapEffective;
-            const yearlyValues = [balance];
-
-            for (let y = 1; y <= years; y++) {
-                for (let m = 1; m <= 12; m++) {
-                    balance = (balance * (1 + monthlyR)) + pmt;
-                }
-                yearlyValues.push(Math.round(balance * 100) / 100);
-            }
-            return yearlyValues;
-        };
-
-        const baseValues = runScenario(baseRateEffective);
-        const optValues = runScenario(optRate);
-        const pesValues = runScenario(pesRate);
-
+        const baseValues = auditRunScenario(baseRateEffective, years, pmt, initialCapEffective);
+        const optValues = auditRunScenario(optRate, years, pmt, initialCapEffective);
+        const pesValues = auditRunScenario(pesRate, years, pmt, initialCapEffective);
+        const plusOneFinal = auditRunScenario(baseRateEffective + 1, years, pmt, initialCapEffective)[years];
+        const investedValues = Array.from({ length: years + 1 }, (_, i) => initialCapEffective + pmt * 12 * i);
         return {
-            years,
+            years, pmt,
             labels: Array.from({ length: years + 1 }, (_, i) => i === 0 ? 'Hoy' : `Año ${i}`),
-            baseValues,
-            optValues,
-            pesValues
+            baseValues, optValues, pesValues, plusOneFinal, investedValues
         };
     }, [initialCapEffective, baseRateEffective, optRate, pesRate, horizonYears, monthlyContribution]);
 
-    return (
-        <div className="w-full p-4 md:p-6 flex flex-col gap-6 max-w-7xl mx-auto pb-16 font-sans">
-            {/* ENCABEZADO */}
-            <div className="flex flex-col md:flex-row justify-between items-start md:items-center bg-slate-900/80 p-5 rounded-2xl border border-slate-800 shadow-xl gap-4">
-                <div>
-                    <h2 className="text-xl md:text-2xl font-display font-bold text-emerald-400 flex items-center gap-2">
-                        <Icons.Target size={24} /> Análisis Cuantitativo de Cartera
-                    </h2>
-                    <p className="text-xs text-slate-400 mt-1 font-mono">
-                        {isOnlyActive ? (
-                            <span>Auditoría de <b>{rawMetrics.count}</b> posiciones abiertas (Tasa anualizada sincronizada con el tarjetón de Cartera)</span>
-                        ) : (
-                            <span>Auditoría basada en <b>Capital Medio Circulante</b> y <b>Rentabilidad Histórica Real</b> ({rawMetrics.count} operaciones filtradas)</span>
-                        )}
-                    </p>
-                </div>
-                <div className="flex items-center gap-2 bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-700 text-xs font-mono text-slate-300">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-                    Filtro: <b className="text-white uppercase">{filterType}</b>
-                </div>
-            </div>
+    // 5. Concentración por grupo y estadísticas de diversificación
+    const groups = useMemo(() => {
+        const map = {};
+        rawMetrics.items.forEach(it => {
+            if (!map[it.group]) map[it.group] = { name: it.group, val: 0, cost: 0, pl: 0, count: 0 };
+            map[it.group].val += it.val;
+            map[it.group].cost += it.cost;
+            map[it.group].pl += it.plTotal;
+            map[it.group].count += 1;
+        });
+        return Object.values(map)
+            .map(g => ({ ...g, weightPct: rawMetrics.totalVal > 0 ? (g.val / rawMetrics.totalVal) * 100 : 0 }))
+            .sort((a, b) => b.weightPct - a.weightPct);
+    }, [rawMetrics]);
 
-            {/* 6 TARJETAS KPI REDONDEADAS A 2 DECIMALES */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-                <div className="bg-slate-900/60 p-4 rounded-xl border border-slate-800 text-center">
-                    <span className="text-[9px] font-black uppercase text-slate-500 tracking-wider">
-                        {isOnlyActive ? 'Capital Invertido' : 'Cap. Medio Invertido'}
-                    </span>
-                    <div className="text-lg font-black text-slate-200 font-mono mt-1">{formatMoney(displayCapitalInvertido, baseCurrency)}</div>
-                </div>
-                <div className="bg-slate-900/60 p-4 rounded-xl border border-slate-800 text-center">
-                    <span className="text-[9px] font-black uppercase text-slate-500 tracking-wider">
-                        {isOnlyActive ? 'Valoración Actual' : 'Cap. Medio + Beneficio'}
-                    </span>
-                    <div className="text-lg font-black text-white font-mono mt-1">{formatMoney(displayValoracionActual, baseCurrency)}</div>
-                </div>
-                <div className="bg-slate-900/60 p-4 rounded-xl border border-slate-800 text-center">
-                    <span className="text-[9px] font-black uppercase text-slate-500 tracking-wider">Retorno Total Neto</span>
-                    <div className={`text-lg font-black font-mono mt-1 ${displayTotalPl >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                        {displayTotalPl >= 0 ? '+' : ''}{formatMoney(displayTotalPl, baseCurrency)}
-                    </div>
-                    <div className={`text-[10px] font-bold ${displayReturnPct >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>
-                        ({displayReturnPct >= 0 ? '+' : ''}{f2(displayReturnPct)}%)
-                    </div>
-                </div>
-                <div className="bg-slate-900/60 p-4 rounded-xl border border-slate-800 text-center">
-                    <span className="text-[9px] font-black uppercase text-slate-500 tracking-wider">Dividendos Cobrados</span>
-                    <div className="text-lg font-black text-blue-400 font-mono mt-1">{formatMoney(rawMetrics.totalDivs, baseCurrency)}</div>
-                </div>
-                <div className="bg-slate-900/60 p-4 rounded-xl border border-slate-800 text-center">
-                    <span className="text-[9px] font-black uppercase text-slate-500 tracking-wider">Nº Posiciones</span>
-                    <div className="text-lg font-black text-white font-mono mt-1">{rawMetrics.count}</div>
-                </div>
-                <div className="bg-slate-900/60 p-4 rounded-xl border border-slate-800 text-center">
-                    <span className="text-[9px] font-black uppercase text-slate-500 tracking-wider">
-                        {isOnlyActive ? 'Rent. Anualizada Cartera' : 'Rent. Histórica Real (Anual)'}
-                    </span>
-                    <div className={`text-lg font-black font-mono mt-1 ${displayAnnualReturnPct >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                        {displayAnnualReturnPct >= 0 ? '+' : ''}{f2(displayAnnualReturnPct)}%
-                    </div>
-                </div>
-            </div>
+    const conc = useMemo(() => {
+        const ws = rawMetrics.items.map(i => i.weightPct).sort((a, b) => b - a);
+        const hhi = ws.reduce((acc, w) => acc + w * w, 0);
+        const top1 = ws[0] || 0;
+        const top2 = top1 + (ws[1] || 0);
+        const top3 = top2 + (ws[2] || 0);
+        return { top1, top2, top3, hhi, effN: hhi > 0 ? 10000 / hhi : 0 };
+    }, [rawMetrics]);
 
-            {/* GRÁFICA 1: PESO EN CARTERA (%) VS RENTABILIDAD TOTAL (%) */}
-            <div className="bg-slate-900/60 p-6 rounded-2xl border border-slate-800 shadow-xl space-y-4">
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-800 pb-3">
-                    <div>
-                        <h3 className="text-sm font-bold uppercase tracking-wider text-slate-200 flex items-center gap-2">
-                            <span>⚖️</span> Peso en Cartera (%) vs Rentabilidad Total (%)
-                        </h3>
-                        <p className="text-[10px] text-slate-500 mt-0.5">
-                            Pasa el ratón por encima de cualquier posición para auditar sus importes en euros.
+    // 6. Puntuación de salud (orientativa y desglosada) o efectividad si no es cartera abierta
+    const health = useMemo(() => {
+        const items = rawMetrics.items;
+        if (items.length === 0) return null;
+        const hit = items.filter(i => i.retPct > 0).length / items.length;
+        if (!isOnlyActive) {
+            const byR = [...items].sort((a, b) => b.retPct - a.retPct);
+            return { mode: 'hit', hit: hit * 100, best: byR[0], worst: byR[byR.length - 1] };
+        }
+        const sConc = 100 * (1 - auditLerp(conc.top1, 15, 40));
+        const sDiv = 100 * auditLerp(conc.effN, 3, 12);
+        const sHit = hit * 100;
+        const sRet = 100 * auditLerp(rawMetrics.globalAnnualReturn, 0, 15);
+        const total = Math.round(sConc * 0.30 + sDiv * 0.25 + sHit * 0.25 + sRet * 0.20);
+        const label = total >= 75 ? 'Sólida' : total >= 55 ? 'Aceptable' : total >= 35 ? 'Mejorable' : 'Frágil';
+        const color = total >= 75 ? '#10b981' : total >= 55 ? '#f59e0b' : total >= 35 ? '#fb923c' : '#ef4444';
+        return {
+            mode: 'score', total, label, color,
+            parts: [
+                { k: 'Concentración', v: sConc, w: 30 },
+                { k: 'Diversificación', v: sDiv, w: 25 },
+                { k: 'Posiciones ganadoras', v: sHit, w: 25 },
+                { k: 'Rentabilidad anual', v: sRet, w: 20 }
+            ]
+        };
+    }, [rawMetrics, conc, isOnlyActive]);
+
+    // 7. Motor de análisis: resumen, alertas con semáforo y plan de acción
+    const insights = useMemo(() => {
+        const items = rawMetrics.items;
+        const n = items.length;
+        const alerts = [];
+        const actions = [];
+        const summary = [];
+        if (n === 0) return { alerts, actions, summary };
+
+        const push = (sev, title, detail) => alerts.push({ sev, title, detail });
+        const totalVal = rawMetrics.totalVal;
+        const totalCost = rawMetrics.totalCost;
+        const pmt = simulationData.pmt;
+        const winners = items.filter(i => i.retPct > 0);
+        const losers = items.filter(i => i.retPct < 0).sort((a, b) => a.retPct - b.retPct);
+        const bigLosers = losers.filter(i => i.retPct < -15);
+        const byWeight = [...items].sort((a, b) => b.weightPct - a.weightPct);
+        const byR = [...items].sort((a, b) => b.retPct - a.retPct);
+        const bestR = byR[0];
+        const worstR = byR[byR.length - 1];
+        const bestPl = [...items].sort((a, b) => b.plTotal - a.plTotal)[0];
+        const hitPct = (winners.length / n) * 100;
+
+        // --- Resumen ejecutivo ---
+        summary.push(`La selección incluye ${n} ${isOnlyActive ? 'posiciones abiertas' : 'operaciones'} con un ${isOnlyActive ? 'capital invertido' : 'capital medio invertido'} de ${fm(displayCapitalInvertido)} y un resultado neto de ${sgnM(displayTotalPl)} (${sgn(displayReturnPct)}%), equivalente a ${sgn(displayAnnualReturnPct)}% anualizado.`);
+        summary.push(`${winners.length} de ${n} (${f1(hitPct)}%) están en positivo. Mejor: ${bestR.ticker} (${sgn(bestR.retPct)}%). Peor: ${worstR.ticker} (${sgn(worstR.retPct)}%).`);
+        if (isOnlyActive) {
+            summary.push(`Las 2 mayores posiciones concentran el ${f1(conc.top2)}% del valor y el nº efectivo de posiciones es ${f1(conc.effN)}: la cartera se comporta como una igualmente ponderada de ese tamaño.`);
+        }
+        if (rawMetrics.totalDivs > 0 && totalCost > 0) {
+            const yoc = (rawMetrics.totalDivs / totalCost) * 100;
+            const share = rawMetrics.totalPl > 0 ? ` y aportan el ${f1((rawMetrics.totalDivs / rawMetrics.totalPl) * 100)}% del resultado total` : '';
+            summary.push(`Los dividendos cobrados suman ${fm(rawMetrics.totalDivs)} (${f2(yoc)}% sobre el coste)${share}.`);
+        }
+
+        // --- Concentración (solo cartera abierta) ---
+        if (isOnlyActive) {
+            if (n === 1) {
+                push('red', 'Cartera de una única posición', `El 100% del riesgo depende de ${items[0].ticker}.`);
+            } else {
+                const months = (it) => {
+                    if (pmt <= 0) return null;
+                    const m = Math.ceil(((it.val / 0.20) - totalVal) / pmt);
+                    return m > 0 ? m : null;
+                };
+                byWeight.filter(it => it.weightPct > 20).slice(0, 3).forEach(it => {
+                    const sev = it.weightPct > 25 ? 'red' : 'amber';
+                    const trim = it.val - 0.20 * totalVal;
+                    const m = months(it);
+                    const dil = m ? (m > 240 ? ' Diluirla solo con aportaciones tardaría más de 20 años.' : ` O bien aportar ≈ ${m} meses (${fm(pmt)}/mes) sin comprar más ${it.ticker}.`) : '';
+                    push(sev, `${it.ticker} pesa ${f2(it.weightPct)}% de la cartera`, `Umbral de alerta: ${sev === 'red' ? '25' : '20'}%. Para volver al 20% habría que reducir ≈ ${fm(trim)} (recolocándolos en otras posiciones).${dil}`);
+                    actions.push(`Reducir el peso de ${it.ticker} (≈ ${fm(trim)} hasta el 20%) o diluirlo con nuevas aportaciones${m && m <= 240 ? ` (≈ ${m} meses a ${fm(pmt)}/mes)` : ''}.`);
+                });
+                if (n >= 3 && conc.top2 > 50) {
+                    push(conc.top2 > 60 ? 'red' : 'amber', `Las 2 mayores posiciones suman ${f1(conc.top2)}%`, `${byWeight[0].ticker} + ${byWeight[1].ticker}: la rentabilidad total depende de solo dos valores.`);
+                }
+                const named = groups.filter(g => g.name !== 'Sin grupo');
+                const heavy = named.filter(g => g.weightPct > 40);
+                if (heavy.length > 0 && groups.length > 1) {
+                    heavy.forEach(g => push('amber', `Grupo "${g.name}" concentra el ${f1(g.weightPct)}%`, `${g.count} posiciones comparten el mismo grupo/estrategia: su riesgo está correlacionado.`));
+                    const light = [...named].sort((a, b) => a.weightPct - b.weightPct).filter(g => !heavy.includes(g)).slice(0, 2);
+                    actions.push(light.length > 0
+                        ? `Dirigir las nuevas aportaciones a los grupos menos representados (${light.map(g => `${g.name} ${f1(g.weightPct)}%`).join(', ')}).`
+                        : `Valorar diversificar fuera del grupo "${heavy[0].name}".`);
+                }
+                const noGroup = groups.find(g => g.name === 'Sin grupo');
+                if (noGroup && noGroup.count === n) {
+                    push('blue', 'Ninguna posición tiene Grupo/Estrategia', 'Asigna un grupo en Cartera para poder auditar la concentración sectorial o por estrategia.');
+                } else if (noGroup) {
+                    push('blue', `${noGroup.count} posiciones sin Grupo/Estrategia`, 'La concentración por grupo puede estar infravalorada hasta que las clasifiques.');
+                }
+            }
+        }
+
+        // --- Rendimiento ---
+        if (rawMetrics.totalPl < 0) {
+            push('red', 'Resultado neto negativo', `La selección acumula ${sgnM(rawMetrics.totalPl)} (${sgn(rawMetrics.totalPlPct)}%) incluyendo dividendos.`);
+        }
+        if (bigLosers.length > 0) {
+            const loss = bigLosers.reduce((a, i) => a + i.plTotal, 0);
+            const list = bigLosers.slice(0, 4).map(i => `${i.ticker} (${sgn(i.retPct)}%)`).join(', ');
+            push('red', `${bigLosers.length} ${bigLosers.length === 1 ? 'posición con pérdida superior' : 'posiciones con pérdidas superiores'} al 15%`, `${list}${bigLosers.length > 4 ? '…' : ''}. Pérdida acumulada: ${fm(loss)}.`);
+            actions.push(`Revisar la tesis de ${bigLosers.slice(0, 3).map(i => i.ticker).join(', ')}: mantener, promediar o cerrar según tu criterio (${fm(loss)} en juego).`);
+        } else if (losers.length > 0) {
+            push('blue', `Pérdidas moderadas en ${losers.length} ${losers.length === 1 ? 'posición' : 'posiciones'}`, losers.slice(0, 5).map(i => `${i.ticker} (${sgn(i.retPct)}%)`).join(', ') + '.');
+        }
+        if (rawMetrics.totalPl > 0 && n >= 3 && bestPl && bestPl.plTotal / rawMetrics.totalPl > 0.5) {
+            {
+                const share = (bestPl.plTotal / rawMetrics.totalPl) * 100;
+                push('amber', `${bestPl.ticker} genera el ${f1(share)}% del beneficio neto`, share > 100
+                    ? 'Su ganancia compensa las pérdidas del resto: sin ella la cartera estaría en negativo. El resultado depende en exceso de una sola posición.'
+                    : 'El resultado depende en exceso de una sola posición; si revierte, el conjunto lo notaría de inmediato.');
+            }
+            actions.push(`Evaluar si recoger parte del beneficio de ${bestPl.ticker} para asegurar ganancias.`);
+        }
+        const shortOnes = items.filter(i => i.days < 90).length;
+        if (shortOnes > 0) {
+            push('blue', `${shortOnes} ${shortOnes === 1 ? 'posición' : 'posiciones'} con menos de 90 días`, 'Su rentabilidad anualizada es poco representativa (se extrapola de muy pocos días).');
+        }
+
+        // --- Coherencia del simulador ---
+        if (isOnlyActive && rawMetrics.avgPortfolioDays < 180) {
+            push('amber', `Antigüedad media de solo ${Math.round(rawMetrics.avgPortfolioDays)} días`, 'La tasa base del simulador se extrapola de un periodo corto; tómala con cautela.');
+        }
+        if (baseRateEffective > 20) {
+            push('amber', `Tasa base del simulador muy alta (${f2(baseRateEffective)}%)`, 'Proyectar ese ritmo durante años es poco realista. Considera fijar una tasa manual más conservadora.');
+            actions.push('Fijar manualmente una tasa base más conservadora en el simulador para no sobrestimar la proyección.');
+        } else if (baseRateEffective < 0) {
+            push('amber', `Tasa base negativa (${f2(baseRateEffective)}%)`, 'Con esta tasa el capital decrece salvo por las aportaciones.');
+        }
+        if (rawMetrics.totalDivs > 0 && totalCost > 0) {
+            push('blue', `Dividendos cobrados: ${fm(rawMetrics.totalDivs)}`, `Equivalen al ${f2((rawMetrics.totalDivs / totalCost) * 100)}% del coste invertido.`);
+        }
+
+        if (!alerts.some(a => a.sev === 'red' || a.sev === 'amber')) {
+            push('green', 'Sin alertas críticas', 'Concentración, pérdidas y simulador dentro de los umbrales de la auditoría.');
+            actions.push('Mantener el plan actual y repetir la auditoría tras cada compra, venta o actualización de precios.');
+        }
+
+        const order = { red: 0, amber: 1, blue: 2, green: 3 };
+        alerts.sort((a, b) => order[a.sev] - order[b.sev]);
+        return { alerts, actions: actions.slice(0, 5), summary };
+    }, [rawMetrics, groups, conc, isOnlyActive, simulationData, baseRateEffective, baseCurrency, displayCapitalInvertido, displayTotalPl, displayReturnPct, displayAnnualReturnPct]);
+
+    // Tabla de posiciones ordenable
+    const sortedItems = useMemo(() => {
+        const arr = rawMetrics.items.map((it, i) => ({ ...it, _i: i }));
+        const dir = sortDir === 'asc' ? 1 : -1;
+        arr.sort((a, b) => {
+            const av = a[sortKey];
+            const bv = b[sortKey];
+            if (typeof av === 'string') return av.localeCompare(bv) * dir;
+            return ((av || 0) - (bv || 0)) * dir;
+        });
+        return arr;
+    }, [rawMetrics, sortKey, sortDir]);
+    const toggleSort = (k) => {
+        if (sortKey === k) setSortDir(d => (d === 'asc' ? 'desc' : 'asc'));
+        else { setSortKey(k); setSortDir(k === 'ticker' ? 'asc' : 'desc'); }
+    };
+
+    // ---------------------------------------------------------------
+    // Datos de presentación
+    // ---------------------------------------------------------------
+    const filterLabel = filterType === 'active' ? 'Posiciones abiertas' : filterType === 'sold' ? 'Posiciones vendidas' : 'Todas las operaciones';
+    const chips = [filterLabel];
+    if (filterText) chips.push(`Texto: ${filterText}`);
+    if (filterDateStart || filterDateEnd) chips.push(`Fechas: ${filterDateStart || '…'} → ${filterDateEnd || '…'}`);
+    if (hideInactive) chips.push('Ocultando inactivas');
+
+    const navItems = [['aud-resumen', 'Resumen'], ['aud-concentracion', 'Concentración'], ['aud-posiciones', 'Posiciones'], ['aud-simulador', 'Simulador'], ['aud-conclusiones', 'Conclusiones']];
+
+    const winnersCount = rawMetrics.items.filter(i => i.retPct > 0).length;
+    const losersCount = rawMetrics.items.filter(i => i.retPct < 0).length;
+    const yocPct = rawMetrics.totalCost > 0 ? (rawMetrics.totalDivs / rawMetrics.totalCost) * 100 : 0;
+
+    const inputCls = "w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono font-bold text-white text-center focus:outline-none focus:border-emerald-500";
+    const chipCls = (on) => `px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-colors ${on ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300' : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-white hover:border-slate-500'}`;
+
+    const resetSimulator = () => {
+        setHorizonYears(5);
+        setMonthlyContribution(300);
+        setOptimisticDelta(5.0);
+        setPessimisticDelta(5.0);
+        setManualBaseRate(null);
+        setManualInitialCap(null);
+    };
+
+    // ---------------------------------------------------------------
+    // CABECERA (se muestra siempre)
+    // ---------------------------------------------------------------
+    const header = (
+        <div className="flex flex-col gap-4 bg-gradient-to-br from-slate-900 to-slate-900/60 p-4 md:p-5 rounded-2xl border border-slate-800 shadow-xl">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="flex items-start gap-3 min-w-0">
+                    <div className="w-11 h-11 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                        <Icons.Target size={22} />
+                    </div>
+                    <div className="min-w-0">
+                        <h2 className="text-xl md:text-2xl font-display font-bold text-white leading-tight">Auditoría de Cartera</h2>
+                        <p className="text-xs text-slate-400 mt-1 leading-snug">
+                            {isOnlyActive
+                                ? <span>Análisis de <b className="text-slate-200">{rawMetrics.count}</b> posiciones abiertas, con la misma tasa anualizada que el tarjetón de Cartera.</span>
+                                : <span>Análisis de <b className="text-slate-200">{rawMetrics.count}</b> operaciones basado en <b className="text-slate-200">capital medio circulante</b> y rentabilidad histórica real.</span>}
                         </p>
                     </div>
-                    <div className="flex flex-wrap gap-3 text-[9px] font-bold uppercase">
-                        <span className="flex items-center gap-1.5 text-emerald-400"><span className="w-2 h-2 rounded-full bg-emerald-400"></span> Estrella (&gt;+30%)</span>
-                        <span className="flex items-center gap-1.5 text-blue-400"><span className="w-2 h-2 rounded-full bg-blue-400"></span> Neutros</span>
-                        <span className="flex items-center gap-1.5 text-red-400"><span className="w-2 h-2 rounded-full bg-red-400"></span> Lastres (&lt;0%)</span>
-                        <span className="flex items-center gap-1.5 text-amber-400"><span className="w-2 h-2 rounded-full bg-amber-400"></span> Alta Conc. (&gt;20%)</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                    {chips.map((c, i) => (
+                        <span key={i} className={`px-2.5 py-1 rounded-full text-[10px] font-bold border ${i === 0 ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300' : 'bg-slate-950 border-slate-700 text-slate-300'}`}>{c}</span>
+                    ))}
+                </div>
+            </div>
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+                    {navItems.map(([id, label]) => (
+                        <button key={id} onClick={() => goTo(id)} className="px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider bg-slate-950 border border-slate-800 text-slate-400 hover:text-white hover:border-slate-600 transition-colors whitespace-nowrap">{label}</button>
+                    ))}
+                </div>
+                <span className="text-[10px] text-slate-500">Los filtros se heredan de la pestaña Cartera.</span>
+            </div>
+        </div>
+    );
+
+    if (rawMetrics.count === 0) {
+        return (
+            <div className="w-full p-4 md:p-6 flex flex-col gap-5 max-w-7xl mx-auto pb-16 font-sans">
+                {header}
+                <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-10 text-center">
+                    <div className="text-4xl mb-3">🔎</div>
+                    <p className="text-sm font-bold text-slate-200">No hay posiciones que auditar con los filtros actuales</p>
+                    <p className="text-xs text-slate-400 mt-1">Ajusta los filtros en la pestaña Cartera (tipo, texto o fechas) y vuelve aquí.</p>
+                </div>
+            </div>
+        );
+    }
+
+    // ---------------------------------------------------------------
+    // GRÁFICO DE DISPERSIÓN (peso vs rentabilidad)
+    // ---------------------------------------------------------------
+    const renderScatter = () => {
+        const items = rawMetrics.items;
+        const W = isMobile ? 420 : 1000;
+        const H = isMobile ? 400 : 500;
+        const pad = isMobile ? { top: 22, right: 16, bottom: 40, left: 46 } : { top: 28, right: 40, bottom: 48, left: 66 };
+        const innerW = W - pad.left - pad.right;
+        const innerH = H - pad.top - pad.bottom;
+
+        const allWeights = items.map(i => i.weightPct);
+        const allReturns = items.map(i => i.retPct);
+        const maxWeight = Math.max(25, Math.ceil(Math.max(...allWeights) / 5) * 5);
+        const minRet = Math.min(-20, Math.floor(Math.min(...allReturns) / 20) * 20);
+        const maxRet = Math.max(40, Math.ceil(Math.max(...allReturns) / 20) * 20);
+        const retRange = maxRet - minRet || 1;
+
+        const getX = (w) => pad.left + (w / maxWeight) * innerW;
+        const getY = (r) => pad.top + innerH - ((r - minRet) / retRange) * innerH;
+
+        const stepGrid = retRange > 300 ? 50 : retRange > 150 ? 25 : 20;
+        const yTicks = [];
+        for (let v = Math.ceil(minRet / stepGrid) * stepGrid; v <= maxRet; v += stepGrid) yTicks.push(v);
+        const xStep = maxWeight > 50 ? 10 : 5;
+        const xTicks = [];
+        for (let v = 0; v <= maxWeight; v += xStep) xTicks.push(v);
+
+        const maxVal = Math.max(...items.map(i => i.val), 1);
+        const radius = (v) => (isMobile ? 5 : 6) + Math.sqrt(Math.max(v, 0) / maxVal) * (isMobile ? 9 : 16);
+        const colorOf = (it) => it.weightPct > 20 ? '#f59e0b' : it.retPct > 30 ? '#10b981' : it.retPct < 0 ? '#ef4444' : '#3b82f6';
+
+        const labelSet = new Set();
+        if (items.length <= 12) {
+            items.forEach((_, i) => labelSet.add(i));
+        } else {
+            items.map((it, i) => ({ i, w: it.weightPct })).sort((a, b) => b.w - a.w).slice(0, 8).forEach(o => labelSet.add(o.i));
+            items.map((it, i) => ({ i, r: it.retPct })).sort((a, b) => b.r - a.r).slice(0, 2).forEach(o => labelSet.add(o.i));
+            items.map((it, i) => ({ i, r: it.retPct })).sort((a, b) => a.r - b.r).slice(0, 2).forEach(o => labelSet.add(o.i));
+        }
+        const activeIdx = hoverIdx !== null ? hoverIdx : selIdx;
+        const activeItem = activeIdx !== null ? items[activeIdx] : null;
+
+        return (
+            <div className="space-y-3">
+                {/* Panel de detalle (sustituye al tooltip flotante: funciona con ratón y con toque) */}
+                <div className={`rounded-xl border p-3 transition-colors ${activeItem ? 'bg-slate-950/80 border-slate-700' : 'bg-slate-950/40 border-slate-800 border-dashed'}`}>
+                    {activeItem ? (
+                        <div className="flex flex-col lg:flex-row lg:items-center gap-3 lg:gap-6">
+                            <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: colorOf(activeItem) }}></span>
+                                    <span className="text-sm font-bold text-white truncate">{activeItem.ticker}</span>
+                                    <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">{activeItem.group}</span>
+                                </div>
+                                <div className="text-[11px] text-slate-400 truncate">{activeItem.name}</div>
+                            </div>
+                            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 flex-1 font-mono text-xs">
+                                <div><div className="text-[9px] uppercase text-slate-500 font-sans font-bold">Peso</div><div className="text-amber-300 font-bold">{f2(activeItem.weightPct)}%</div></div>
+                                <div><div className="text-[9px] uppercase text-slate-500 font-sans font-bold">Valor</div><div className="text-white font-bold">{fm(activeItem.val)}</div></div>
+                                <div><div className="text-[9px] uppercase text-slate-500 font-sans font-bold">Coste</div><div className="text-slate-300">{fm(activeItem.cost)}</div></div>
+                                <div><div className="text-[9px] uppercase text-slate-500 font-sans font-bold">Rendimiento</div><div className={activeItem.plTotal >= 0 ? 'text-emerald-400 font-bold' : 'text-red-400 font-bold'}>{sgnM(activeItem.plTotal)} ({sgn(activeItem.retPct)}%)</div></div>
+                                <div><div className="text-[9px] uppercase text-slate-500 font-sans font-bold">Anualizada</div><div className="text-slate-200">{sgn(activeItem.annualRet)}%</div></div>
+                            </div>
+                        </div>
+                    ) : (
+                        <p className="text-[11px] text-slate-500 text-center">Pasa el ratón o toca una burbuja para ver su detalle. El tamaño de la burbuja es proporcional al valor de la posición.</p>
+                    )}
+                </div>
+
+                <div className="w-full bg-slate-950/80 rounded-xl border border-slate-800/80 overflow-hidden">
+                    <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto block select-none" role="img" aria-label="Peso en cartera frente a rentabilidad total">
+                        {/* Zonas */}
+                        {maxWeight > 20 && <rect x={getX(20)} y={pad.top} width={pad.left + innerW - getX(20)} height={innerH} fill="#f59e0b" opacity="0.07" />}
+                        <rect x={pad.left} y={getY(0)} width={innerW} height={pad.top + innerH - getY(0)} fill="#ef4444" opacity="0.07" />
+                        <rect x={pad.left} y={pad.top} width={innerW} height={getY(30) - pad.top} fill="#10b981" opacity="0.07" />
+
+                        {/* Rejilla */}
+                        {yTicks.map(v => (
+                            <g key={`y${v}`}>
+                                <line x1={pad.left} x2={pad.left + innerW} y1={getY(v)} y2={getY(v)} stroke={v === 0 ? '#64748b' : '#1e293b'} strokeWidth={v === 0 ? 1.5 : 1} strokeDasharray={v === 0 ? '6 4' : '0'} />
+                                <text x={pad.left - 8} y={getY(v) + 4} textAnchor="end" fontSize={isMobile ? 11 : 12} fill="#94a3b8" fontFamily="monospace">{v}%</text>
+                            </g>
+                        ))}
+                        {xTicks.map(v => (
+                            <g key={`x${v}`}>
+                                <line x1={getX(v)} x2={getX(v)} y1={pad.top} y2={pad.top + innerH} stroke="#1e293b" strokeWidth="1" />
+                                <text x={getX(v)} y={pad.top + innerH + 18} textAnchor="middle" fontSize={isMobile ? 11 : 12} fill="#94a3b8" fontFamily="monospace">{v}%</text>
+                            </g>
+                        ))}
+                        {maxWeight > 20 && <line x1={getX(20)} x2={getX(20)} y1={pad.top} y2={pad.top + innerH} stroke="#f59e0b" strokeWidth="1.5" strokeDasharray="6 4" opacity="0.7" />}
+
+                        {/* Etiquetas de zona */}
+                        <text x={pad.left + 8} y={pad.top + 16} fontSize={isMobile ? 9 : 11} fontWeight="700" fill="#10b981" opacity="0.8">ESTRELLAS &gt; +30%</text>
+                        <text x={pad.left + 8} y={pad.top + innerH - 8} fontSize={isMobile ? 9 : 11} fontWeight="700" fill="#ef4444" opacity="0.8">LASTRES &lt; 0%</text>
+                        {maxWeight > 20 && <text x={pad.left + innerW - 8} y={pad.top + 16} textAnchor="end" fontSize={isMobile ? 9 : 11} fontWeight="700" fill="#f59e0b" opacity="0.9">ALTA CONC. &gt; 20%</text>}
+
+                        {/* Títulos de ejes */}
+                        <text x={pad.left + innerW / 2} y={H - 6} textAnchor="middle" fontSize={isMobile ? 10 : 12} fill="#64748b" fontWeight="700">PESO EN CARTERA (%)</text>
+                        <text transform={`translate(12 ${pad.top + innerH / 2}) rotate(-90)`} textAnchor="middle" fontSize={isMobile ? 10 : 12} fill="#64748b" fontWeight="700">RENTABILIDAD TOTAL (%)</text>
+
+                        {/* Burbujas */}
+                        {items.map((it, i) => {
+                            const cx = getX(it.weightPct);
+                            const cy = getY(it.retPct);
+                            const r = radius(it.val);
+                            const isActive = activeIdx === i;
+                            const showLabel = labelSet.has(i) || isActive;
+                            const nearRight = cx > W - pad.right - 70;
+                            return (
+                                <g key={i} className="cursor-pointer" onMouseEnter={() => setHoverIdx(i)} onMouseLeave={() => setHoverIdx(null)} onClick={() => setSelIdx(selIdx === i ? null : i)}>
+                                    <circle cx={cx} cy={cy} r={r + 6} fill="transparent" />
+                                    <circle cx={cx} cy={cy} r={r} fill={colorOf(it)} fillOpacity={isActive ? 0.95 : 0.7} stroke={isActive ? '#ffffff' : colorOf(it)} strokeWidth={isActive ? 2.5 : 1.5} />
+                                    {showLabel && (
+                                        <text x={nearRight ? cx - r - 5 : cx + r + 5} y={cy + 4} textAnchor={nearRight ? 'end' : 'start'} fontSize={isMobile ? 10 : 12} fontWeight="700" fill="#e2e8f0" style={{ paintOrder: 'stroke', stroke: '#020617', strokeWidth: 3 }}>{it.ticker}</text>
+                                    )}
+                                </g>
+                            );
+                        })}
+                    </svg>
+                </div>
+
+                <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-[10px] font-bold uppercase">
+                    <span className="flex items-center gap-1.5 text-emerald-400"><span className="w-2 h-2 rounded-full bg-emerald-400"></span> Estrella (&gt;+30%)</span>
+                    <span className="flex items-center gap-1.5 text-blue-400"><span className="w-2 h-2 rounded-full bg-blue-400"></span> Neutros</span>
+                    <span className="flex items-center gap-1.5 text-red-400"><span className="w-2 h-2 rounded-full bg-red-400"></span> Lastres (&lt;0%)</span>
+                    <span className="flex items-center gap-1.5 text-amber-400"><span className="w-2 h-2 rounded-full bg-amber-400"></span> Alta conc. (&gt;20%)</span>
+                </div>
+            </div>
+        );
+    };
+
+    // ---------------------------------------------------------------
+    // GRÁFICO DEL SIMULADOR
+    // ---------------------------------------------------------------
+    const renderSimChart = () => {
+        const { years, baseValues, optValues, pesValues, investedValues } = simulationData;
+        const W = isMobile ? 420 : 1000;
+        const H = isMobile ? 320 : 420;
+        const pad = isMobile ? { top: 18, right: 14, bottom: 32, left: 56 } : { top: 22, right: 30, bottom: 40, left: 84 };
+        const innerW = W - pad.left - pad.right;
+        const innerH = H - pad.top - pad.bottom;
+
+        const all = [...baseValues, ...optValues, ...pesValues, ...investedValues];
+        const yMin = Math.min(0, ...all);
+        const yMax = Math.max(...all, 1) * 1.05;
+        const getX = (i) => pad.left + (years === 0 ? 0 : (i / years) * innerW);
+        const getY = (v) => pad.top + innerH - ((v - yMin) / (yMax - yMin || 1)) * innerH;
+        const line = (arr) => arr.map((v, i) => `${i === 0 ? 'M' : 'L'}${getX(i).toFixed(1)},${getY(v).toFixed(1)}`).join(' ');
+        const band = optValues.map((v, i) => `${i === 0 ? 'M' : 'L'}${getX(i).toFixed(1)},${getY(v).toFixed(1)}`).join(' ')
+            + ' ' + [...pesValues].map((v, i) => ({ v, i })).reverse().map(o => `L${getX(o.i).toFixed(1)},${getY(o.v).toFixed(1)}`).join(' ') + ' Z';
+
+        const yTicks = Array.from({ length: 5 }, (_, k) => yMin + ((yMax - yMin) * k) / 4);
+        const xStep = years <= 10 ? 1 : years <= 20 ? 2 : years <= 40 ? 5 : 10;
+        const xTicks = [];
+        for (let i = 0; i <= years; i += xStep) xTicks.push(i);
+
+        const sIdx = simIdx !== null ? Math.min(simIdx, years) : years;
+        const handlePointer = (e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            const x = ((e.clientX - rect.left) / rect.width) * W;
+            const idx = Math.round(((x - pad.left) / innerW) * years);
+            setSimIdx(Math.max(0, Math.min(years, idx)));
+        };
+
+        return (
+            <div className="space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 bg-slate-950/70 border border-slate-800 rounded-xl p-3 font-mono text-xs">
+                    <div><div className="text-[9px] uppercase text-slate-500 font-sans font-bold">Momento</div><div className="text-white font-bold">{sIdx === 0 ? 'Hoy' : `Año ${sIdx}`}{simIdx === null ? ' (final)' : ''}</div></div>
+                    <div><div className="text-[9px] uppercase text-slate-500 font-sans font-bold">Aportado acum.</div><div className="text-slate-300">{fm(investedValues[sIdx])}</div></div>
+                    <div><div className="text-[9px] uppercase text-blue-400 font-sans font-bold">Base</div><div className="text-white font-bold">{fm(baseValues[sIdx])}</div></div>
+                    <div><div className="text-[9px] uppercase text-emerald-400 font-sans font-bold">Optimista</div><div className="text-emerald-300 font-bold">{fm(optValues[sIdx])}</div></div>
+                    <div><div className="text-[9px] uppercase text-red-400 font-sans font-bold">Pesimista</div><div className="text-red-300 font-bold">{fm(pesValues[sIdx])}</div></div>
+                </div>
+                <div className="w-full bg-slate-950/80 rounded-xl border border-slate-800/80 overflow-hidden">
+                    <svg
+                        viewBox={`0 0 ${W} ${H}`}
+                        className="w-full h-auto block select-none"
+                        style={{ touchAction: 'pan-y' }}
+                        onPointerMove={handlePointer}
+                        onPointerDown={handlePointer}
+                        onMouseLeave={() => setSimIdx(null)}
+                        role="img"
+                        aria-label="Proyección de la cartera en tres escenarios"
+                    >
+                        {yTicks.map((v, k) => (
+                            <g key={k}>
+                                <line x1={pad.left} x2={pad.left + innerW} y1={getY(v)} y2={getY(v)} stroke="#1e293b" strokeWidth="1" />
+                                <text x={pad.left - 8} y={getY(v) + 4} textAnchor="end" fontSize={isMobile ? 10 : 12} fill="#94a3b8" fontFamily="monospace">{fShort(v)}</text>
+                            </g>
+                        ))}
+                        {xTicks.map(i => (
+                            <text key={i} x={getX(i)} y={pad.top + innerH + 20} textAnchor="middle" fontSize={isMobile ? 10 : 12} fill="#94a3b8" fontFamily="monospace">{i === 0 ? 'Hoy' : `${i}a`}</text>
+                        ))}
+                        <path d={band} fill="#3b82f6" opacity="0.08" />
+                        <path d={line(investedValues)} fill="none" stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="5 5" />
+                        <path d={line(pesValues)} fill="none" stroke="#ef4444" strokeWidth="2.5" strokeLinejoin="round" />
+                        <path d={line(optValues)} fill="none" stroke="#10b981" strokeWidth="2.5" strokeLinejoin="round" />
+                        <path d={line(baseValues)} fill="none" stroke="#60a5fa" strokeWidth="3.5" strokeLinejoin="round" />
+                        {/* Cursor */}
+                        <line x1={getX(sIdx)} x2={getX(sIdx)} y1={pad.top} y2={pad.top + innerH} stroke="#e2e8f0" strokeWidth="1" strokeDasharray="3 3" opacity="0.5" />
+                        {[[pesValues, '#ef4444'], [optValues, '#10b981'], [baseValues, '#60a5fa']].map(([arr, col], k) => (
+                            <circle key={k} cx={getX(sIdx)} cy={getY(arr[sIdx])} r={isMobile ? 4.5 : 5.5} fill={col} stroke="#020617" strokeWidth="2" />
+                        ))}
+                    </svg>
+                </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-[10px] font-bold uppercase">
+                    <span className="flex items-center gap-1.5 text-blue-400"><span className="w-4 h-1 rounded bg-blue-400"></span> Base ({f2(baseRateEffective)}%)</span>
+                    <span className="flex items-center gap-1.5 text-emerald-400"><span className="w-4 h-1 rounded bg-emerald-400"></span> Optimista ({f2(optRate)}%)</span>
+                    <span className="flex items-center gap-1.5 text-red-400"><span className="w-4 h-1 rounded bg-red-400"></span> Pesimista ({f2(pesRate)}%)</span>
+                    <span className="flex items-center gap-1.5 text-slate-400"><span className="w-4 h-0 border-t-2 border-dashed border-slate-400"></span> Capital aportado</span>
+                </div>
+            </div>
+        );
+    };
+
+    // Datos derivados para tarjetas y lectura del simulador
+    const sim = simulationData;
+    const finalBase = sim.baseValues[sim.years];
+    const finalOpt = sim.optValues[sim.years];
+    const finalPes = sim.pesValues[sim.years];
+    const totalIn = sim.investedValues[sim.years];
+    const contribTotal = sim.pmt * 12 * sim.years;
+    const growthBase = finalBase - initialCapEffective - contribTotal;
+    const segTotal = Math.max(1, Math.max(0, initialCapEffective) + contribTotal + Math.max(0, growthBase));
+    const segInit = (Math.max(0, initialCapEffective) / segTotal) * 100;
+    const segContrib = (contribTotal / segTotal) * 100;
+    const segGrowth = (Math.max(0, growthBase) / segTotal) * 100;
+    const scenarioCards = [
+        { name: 'Base', rate: baseRateEffective, final: finalBase, tone: 'text-blue-300', accent: 'border-l-blue-400' },
+        { name: 'Optimista', rate: optRate, final: finalOpt, tone: 'text-emerald-300', accent: 'border-l-emerald-400' },
+        { name: 'Pesimista', rate: pesRate, final: finalPes, tone: 'text-red-300', accent: 'border-l-red-400' }
+    ];
+
+    const tableCols = [
+        { k: 'ticker', label: 'Posición', left: true },
+        { k: 'weightPct', label: 'Peso' },
+        { k: 'cost', label: 'Coste' },
+        { k: 'val', label: 'Valor' },
+        { k: 'plTotal', label: 'P/L' },
+        { k: 'retPct', label: 'Rent. %' },
+        { k: 'contribPp', label: 'Contrib. (pp)' },
+        { k: 'annualRet', label: 'Anual. %' }
+    ];
+    const maxW = Math.max(...rawMetrics.items.map(i => i.weightPct), 1);
+
+    // ---------------------------------------------------------------
+    // RENDER
+    // ---------------------------------------------------------------
+    return (
+        <div className="w-full p-4 md:p-6 flex flex-col gap-5 max-w-7xl mx-auto pb-16 font-sans">
+            {header}
+
+            {/* ===== RESUMEN: KPIs + SALUD ===== */}
+            <div id="aud-resumen" className="grid grid-cols-1 lg:grid-cols-3 gap-3 scroll-mt-24">
+                <div className="lg:col-span-2 flex flex-col gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <AuditKpi hero label={isOnlyActive ? 'Valoración actual' : 'Cap. medio + beneficio'} value={fm(displayValoracionActual)}
+                            sub={isOnlyActive ? 'Valor de mercado de las posiciones abiertas' : 'Capital medio circulante más beneficio'}
+                            accent="border-l-white" icon={<Icons.Briefcase size={16} />} />
+                        <AuditKpi hero label="Retorno total neto" value={sgnM(displayTotalPl)}
+                            sub={`${sgn(displayReturnPct)}% total · ${sgn(displayAnnualReturnPct)}% anual`}
+                            tone={displayTotalPl >= 0 ? 'text-emerald-400' : 'text-red-400'}
+                            accent={displayTotalPl >= 0 ? 'border-l-emerald-500' : 'border-l-red-500'} icon={<Icons.TrendingUp size={16} />} />
+                    </div>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                        <AuditKpi label={isOnlyActive ? 'Capital invertido' : 'Cap. medio invertido'} value={fm(displayCapitalInvertido)} accent="border-l-slate-500" icon={<Icons.DollarSign size={14} />} />
+                        <AuditKpi label="Dividendos cobrados" value={fm(rawMetrics.totalDivs)} sub={`${f2(yocPct)}% s/ coste`} tone="text-blue-400" accent="border-l-blue-500" icon={<Icons.DollarSign size={14} />} />
+                        <AuditKpi label="Posiciones" value={rawMetrics.count} sub={`${winnersCount} ganan · ${losersCount} pierden`} accent="border-l-slate-500" icon={<Icons.Hash size={14} />} />
+                        <AuditKpi label={isOnlyActive ? 'Rent. anualizada' : 'Rent. histórica (anual)'} value={`${sgn(displayAnnualReturnPct)}%`} tone={displayAnnualReturnPct >= 0 ? 'text-emerald-400' : 'text-red-400'} accent={displayAnnualReturnPct >= 0 ? 'border-l-emerald-500' : 'border-l-red-500'} icon={<Icons.ChartBar size={14} />} />
                     </div>
                 </div>
 
-                <div 
-                    className="w-full h-[470px] md:h-[520px] relative bg-slate-950/80 rounded-xl border border-slate-800/80 p-2 overflow-hidden"
-                    onMouseLeave={() => setScatterTooltip(null)}
-                >
-                    {scatterTooltip && (() => {
-                        const placement = getSmartPlacement(scatterTooltip);
+                <div className="bg-slate-900/70 rounded-xl border border-slate-800 p-4 flex flex-col gap-3">
+                    {health && health.mode === 'score' && (() => {
+                        const R = 42;
+                        const C = 2 * Math.PI * R;
                         return (
-                            <div 
-                                className={`absolute z-30 pointer-events-none bg-slate-900/95 border border-slate-700 p-3 rounded-xl shadow-2xl text-xs backdrop-blur-md font-mono border-t-2 min-w-[220px] ${placement.className}`}
-                                style={{ 
-                                    ...placement.style,
-                                    borderTopColor: scatterTooltip.item.plTotal >= 0 ? '#10b981' : '#ef4444'
-                                }}
-                            >
-                                <div className="flex justify-between items-center gap-2 mb-2 border-b border-slate-800 pb-1.5">
-                                    <span className="font-bold text-white font-sans text-sm truncate">
-                                        {scatterTooltip.item.name} ({scatterTooltip.item.ticker})
-                                    </span>
-                                    <span className="bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-black px-2 py-0.5 rounded font-mono shrink-0">
-                                        {f2(scatterTooltip.item.weightPct)}% peso
-                                    </span>
+                            <React.Fragment>
+                                <div className="flex items-center justify-between">
+                                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Salud de la cartera</span>
+                                    <span className="text-[9px] text-slate-500 uppercase">Orientativo</span>
                                 </div>
-                                <div className="space-y-1">
-                                    <div className="flex justify-between text-slate-300">
-                                        <span>% Peso en Cartera:</span>
-                                        <b className="text-amber-400">{f2(scatterTooltip.item.weightPct)}%</b>
+                                <div className="flex items-center gap-4">
+                                    <div className="relative w-24 h-24 shrink-0">
+                                        <svg viewBox="0 0 100 100" className="w-24 h-24 -rotate-90">
+                                            <circle cx="50" cy="50" r={R} fill="none" stroke="#1e293b" strokeWidth="9" />
+                                            <circle cx="50" cy="50" r={R} fill="none" stroke={health.color} strokeWidth="9" strokeLinecap="round" strokeDasharray={`${(C * health.total) / 100} ${C}`} />
+                                        </svg>
+                                        <div className="absolute inset-0 flex flex-col items-center justify-center">
+                                            <span className="text-2xl font-black font-mono text-white leading-none">{health.total}</span>
+                                            <span className="text-[9px] text-slate-500">/ 100</span>
+                                        </div>
                                     </div>
-                                    <div className="flex justify-between text-slate-300">
-                                        <span>Valor Mercado:</span>
-                                        <b className="text-white">{formatMoney(scatterTooltip.item.val, baseCurrency)}</b>
-                                    </div>
-                                    <div className="flex justify-between text-slate-400">
-                                        <span>Coste Invertido:</span>
-                                        <span>{formatMoney(scatterTooltip.item.cost, baseCurrency)}</span>
-                                    </div>
-                                    <div className={`flex justify-between font-bold pt-1 border-t border-slate-800/80 ${scatterTooltip.item.plTotal >= 0 ? "text-emerald-400" : "text-red-400"}`}>
-                                        <span>Rendimiento Total:</span>
-                                        <span>
-                                            {scatterTooltip.item.plTotal >= 0 ? '+' : ''}{formatMoney(scatterTooltip.item.plTotal, baseCurrency)} ({f2(scatterTooltip.item.retPct)}%)
-                                        </span>
-                                    </div>
-                                    <div className="flex justify-between text-[10px] text-slate-400 pt-0.5">
-                                        <span>Rent. Anual Ponderada:</span>
-                                        <b className="text-slate-300">{f2(scatterTooltip.item.annualRet)}%</b>
+                                    <div>
+                                        <div className="text-lg font-black" style={{ color: health.color }}>{health.label}</div>
+                                        <div className="text-[10px] text-slate-400 leading-snug">Combina concentración, diversificación, aciertos y rentabilidad anual.</div>
                                     </div>
                                 </div>
+                                <div className="space-y-1.5">
+                                    {health.parts.map(p => (
+                                        <div key={p.k}>
+                                            <div className="flex justify-between text-[10px] text-slate-400"><span>{p.k} <span className="text-slate-600">({p.w}%)</span></span><span className="font-mono text-slate-300">{Math.round(p.v)}</span></div>
+                                            <div className="h-1.5 bg-slate-800 rounded-full overflow-hidden"><div className="h-full rounded-full" style={{ width: `${p.v}%`, background: p.v >= 70 ? '#10b981' : p.v >= 40 ? '#f59e0b' : '#ef4444' }}></div></div>
+                                        </div>
+                                    ))}
+                                </div>
+                            </React.Fragment>
+                        );
+                    })()}
+                    {health && health.mode === 'hit' && (
+                        <React.Fragment>
+                            <div className="flex items-center justify-between">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Efectividad</span>
+                                <Icons.Award size={16} />
                             </div>
-                        );
-                    })()}
-
-                    {(() => {
-                        if (rawMetrics.items.length === 0) {
-                            return <div className="flex items-center justify-center h-full text-xs text-slate-500">Sin posiciones visibles</div>;
-                        }
-
-                        const pad = { top: 30, right: 40, bottom: 40, left: 60 };
-                        const W = 1000;
-                        const H = 500;
-                        const innerW = W - pad.left - pad.right;
-                        const innerH = H - pad.top - pad.bottom;
-
-                        const allWeights = rawMetrics.items.map(i => i.weightPct);
-                        const allReturns = rawMetrics.items.map(i => i.retPct);
-                        const maxWeight = Math.max(25, Math.ceil(Math.max(...allWeights) / 5) * 5);
-                        const minRet = Math.min(-20, Math.floor(Math.min(...allReturns) / 20) * 20);
-                        const maxRet = Math.max(40, Math.ceil(Math.max(...allReturns) / 20) * 20);
-                        const retRange = maxRet - minRet || 1;
-
-                        const getX = (w) => pad.left + (w / maxWeight) * innerW;
-                        const getY = (r) => pad.top + innerH - ((r - minRet) / retRange) * innerH;
-
-                        const stepGrid = retRange > 300 ? 50 : retRange > 150 ? 25 : 15;
-                        const gridTicks = [];
-                        for (let val = Math.ceil(minRet / stepGrid) * stepGrid; val <= maxRet; val += stepGrid) {
-                            gridTicks.push(val);
-                        }
-
-                        const updateTooltipPos = (e, item) => {
-                            const container = e.currentTarget.ownerSVGElement?.parentElement || e.currentTarget.closest('div');
-                            const rect = container.getBoundingClientRect();
-                            setScatterTooltip({
-                                x: e.clientX - rect.left,
-                                y: e.clientY - rect.top,
-                                cWidth: rect.width,
-                                cHeight: rect.height,
-                                item
-                            });
-                        };
-
-                        return (
-                            <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-full" preserveAspectRatio="none">
-                                {gridTicks.map(val => (
-                                    <g key={val}>
-                                        <line x1={pad.left} y1={getY(val)} x2={W - pad.right} y2={getY(val)} stroke={val === 0 ? "#64748b" : "#334155"} strokeWidth={val === 0 ? 1.5 : 1} strokeDasharray={val === 0 ? "none" : "3"} opacity="0.6" />
-                                        <text x={pad.left - 8} y={getY(val) + 4} textAnchor="end" fill={val === 0 ? "#94a3b8" : "#64748b"} fontSize="10" fontFamily="monospace">{f2(val)}%</text>
-                                    </g>
-                                ))}
-
-                                {[5, 10, 15, 20, 25, 30].filter(v => v <= maxWeight).map(val => (
-                                    <g key={val}>
-                                        <line x1={getX(val)} y1={pad.top} x2={getX(val)} y2={H - pad.bottom} stroke="#334155" strokeWidth="1" strokeDasharray="3" opacity="0.4" />
-                                        <text x={getX(val)} y={H - pad.bottom + 15} textAnchor="middle" fill="#64748b" fontSize="10" fontFamily="monospace">{f2(val)}%</text>
-                                    </g>
-                                ))}
-
-                                {rawMetrics.items.map((item, idx) => {
-                                    const cx = getX(item.weightPct);
-                                    const cy = getY(item.retPct);
-                                    const r = Math.max(7, Math.min(22, (item.val / (rawMetrics.totalVal || 1)) * 36));
-
-                                    let fill = '#3b82f6';
-                                    if (item.weightPct > 20) fill = '#f59e0b';
-                                    else if (item.retPct < 0) fill = '#ef4444';
-                                    else if (item.retPct > 30) fill = '#10b981';
-
-                                    return (
-                                        <g 
-                                            key={idx} 
-                                            className="cursor-pointer group"
-                                            onMouseEnter={(e) => updateTooltipPos(e, item)}
-                                            onMouseMove={(e) => updateTooltipPos(e, item)}
-                                        >
-                                            <circle 
-                                                cx={cx} 
-                                                cy={cy} 
-                                                r={r} 
-                                                fill={fill} 
-                                                opacity="0.85" 
-                                                stroke="#ffffff" 
-                                                strokeWidth="1.5" 
-                                                className="hover:opacity-100 hover:scale-125 transition-transform origin-center" 
-                                            />
-                                            <text 
-                                                x={cx} 
-                                                y={cy - r - 4} 
-                                                textAnchor="middle" 
-                                                fill="#e2e8f0" 
-                                                fontSize="8.5" 
-                                                fontWeight="600" 
-                                                fontFamily="monospace" 
-                                                style={{ textShadow: '0 1px 3px rgba(0,0,0,0.95)' }}
-                                            >
-                                                {item.ticker} ({f2(item.retPct)}%)
-                                            </text>
-                                        </g>
-                                    );
-                                })}
-                            </svg>
-                        );
-                    })()}
+                            <div className="text-4xl font-black font-mono text-white">{f1(health.hit)}%</div>
+                            <div className="text-[11px] text-slate-400">de las operaciones filtradas terminan en positivo.</div>
+                            <div className="space-y-2 text-xs font-mono">
+                                <div className="flex justify-between"><span className="text-slate-500 font-sans">Mejor</span><span className="text-emerald-400 font-bold">{health.best.ticker} ({sgn(health.best.retPct)}%)</span></div>
+                                <div className="flex justify-between"><span className="text-slate-500 font-sans">Peor</span><span className="text-red-400 font-bold">{health.worst.ticker} ({sgn(health.worst.retPct)}%)</span></div>
+                            </div>
+                        </React.Fragment>
+                    )}
                 </div>
             </div>
 
-            {/* GRÁFICA 2 & SIMULADOR DINÁMICO */}
-            <div className="bg-slate-900/60 p-6 rounded-2xl border border-slate-800 shadow-xl space-y-6">
-                <div className="border-b border-slate-800 pb-3">
-                    <h3 className="text-sm font-bold uppercase tracking-wider text-slate-200 flex items-center gap-2">
-                        <span>📈</span> Simulador Dinámico de Rendimiento Futuro
-                    </h3>
-                    <p className="text-[10px] text-slate-400 mt-0.5">
-                        Pasa el ratón por los puntos de la gráfica para ver las cifras monetarias exactas estimadas para cada año.
-                    </p>
-                </div>
-
-                {/* CONTROLES EDITABLES Y PERSISTENTES */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 bg-slate-950/70 p-4 rounded-xl border border-slate-800">
-                    <div>
-                        <label className="text-[9px] font-black uppercase text-slate-400 block mb-1">Horizonte (Años)</label>
-                        <input
-                            type="number"
-                            min="1"
-                            max="50"
-                            value={horizonYears}
-                            onChange={e => setHorizonYears(Math.max(1, parseInt(e.target.value) || 1))}
-                            className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white font-mono font-bold text-center text-sm"
-                        />
-                    </div>
-                    <div>
-                        <label className="text-[9px] font-black uppercase text-cyan-400 block mb-1">Aportación Mensual (€)</label>
-                        <input
-                            type="number"
-                            min="0"
-                            step="50"
-                            value={monthlyContribution}
-                            onChange={e => setMonthlyContribution(parseFloat(e.target.value) || 0)}
-                            className="w-full bg-slate-900 border border-cyan-500/40 rounded-lg p-2 text-cyan-300 font-mono font-bold text-center text-sm"
-                        />
-                    </div>
-                    <div>
-                        <div className="flex justify-between items-center mb-1">
-                            <label className="text-[9px] font-black uppercase text-slate-400">Rentab. Base (%)</label>
-                            {manualBaseRate !== null && (
-                                <button 
-                                    onClick={() => setManualBaseRate(null)} 
-                                    className="text-[8px] text-blue-400 hover:text-white font-bold underline cursor-pointer"
-                                    title="Restaurar a la tasa calculada automáticamente"
-                                >
-                                    Auto
-                                </button>
-                            )}
-                        </div>
-                        <input
-                            type="number"
-                            step="0.01"
-                            value={baseRateEffective}
-                            onChange={e => {
-                                const val = e.target.value;
-                                setManualBaseRate(val === '' ? null : parseFloat(val) || 0);
-                            }}
-                            className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white font-mono font-bold text-center text-sm"
-                        />
-                    </div>
-                    <div>
-                        <label className="text-[9px] font-black uppercase text-emerald-400 block mb-1">Ajuste Opt. (+%)</label>
-                        <input
-                            type="number"
-                            step="0.5"
-                            value={optimisticDelta}
-                            onChange={e => setOptimisticDelta(parseFloat(e.target.value) || 0)}
-                            className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-emerald-300 font-mono font-bold text-center text-sm"
-                        />
-                    </div>
-                    <div>
-                        <label className="text-[9px] font-black uppercase text-red-400 block mb-1">Ajuste Pes. (-%)</label>
-                        <input
-                            type="number"
-                            step="0.5"
-                            value={pessimisticDelta}
-                            onChange={e => setPessimisticDelta(parseFloat(e.target.value) || 0)}
-                            className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-red-300 font-mono font-bold text-center text-sm"
-                        />
-                    </div>
-                    <div>
-                        <div className="flex justify-between items-center mb-1">
-                            <label className="text-[9px] font-black uppercase text-slate-400">Capital Inicial (€)</label>
-                            {manualInitialCap !== null && (
-                                <button 
-                                    onClick={() => setManualInitialCap(null)} 
-                                    className="text-[8px] text-blue-400 hover:text-white font-bold underline cursor-pointer"
-                                    title="Restaurar al valor actual de la cartera"
-                                >
-                                    Auto
-                                </button>
-                            )}
-                        </div>
-                        <input
-                            type="number"
-                            value={initialCapEffective}
-                            onChange={e => {
-                                const val = e.target.value;
-                                setManualInitialCap(val === '' ? null : parseFloat(val) || 0);
-                            }}
-                            className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white font-mono font-bold text-center text-sm"
-                        />
-                    </div>
-                </div>
-
-                <div 
-                    className="w-full h-[400px] md:h-[440px] relative bg-slate-950/80 rounded-xl border border-slate-800/80 p-2 overflow-hidden"
-                    onMouseLeave={() => setSimTooltip(null)}
-                >
-                    {simTooltip && (() => {
-                        const placement = getSmartPlacement(simTooltip);
-                        return (
-                            <div 
-                                className={`absolute z-30 pointer-events-none bg-slate-900/95 border border-slate-700 p-3 rounded-xl shadow-2xl text-xs backdrop-blur-md font-mono ${placement.className}`}
-                                style={placement.style}
-                            >
-                                <div className="font-bold text-white font-sans text-sm mb-1.5 border-b border-slate-800 pb-1 flex justify-between gap-4">
-                                    <span>{simTooltip.label}</span>
-                                    <span className="text-[10px] text-slate-400">Proyección Estimada</span>
-                                </div>
-                                <div className="text-emerald-400 flex justify-between gap-3">
-                                    <span>Optimista ({f2(optRate)}%):</span>
-                                    <b>{formatMoney(simTooltip.optVal, baseCurrency)}</b>
-                                </div>
-                                <div className="text-blue-400 flex justify-between gap-3">
-                                    <span>Base ({f2(baseRateEffective)}%):</span>
-                                    <b>{formatMoney(simTooltip.baseVal, baseCurrency)}</b>
-                                </div>
-                                <div className="text-red-400 flex justify-between gap-3">
-                                    <span>Pesimista ({f2(pesRate)}%):</span>
-                                    <b>{formatMoney(simTooltip.pesVal, baseCurrency)}</b>
-                                </div>
+            {/* ===== CONCENTRACIÓN ===== */}
+            <AuditSection id="aud-concentracion" icon={<Icons.PieChart size={18} />} title="Concentración y riesgo"
+                subtitle={isOnlyActive ? 'Peso de cada posición frente a su rentabilidad. Las zonas sombreadas marcan estrellas, lastres y alta concentración.' : 'Pesos calculados sobre el valor final/venta de las operaciones filtradas.'}>
+                <div className="space-y-5">
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                        {[
+                            { l: 'Mayor posición', v: `${f1(conc.top1)}%`, tone: conc.top1 > 25 ? 'text-red-400' : conc.top1 > 20 ? 'text-amber-400' : 'text-emerald-400' },
+                            { l: 'Top 2 posiciones', v: `${f1(conc.top2)}%`, tone: conc.top2 > 60 ? 'text-red-400' : conc.top2 > 50 ? 'text-amber-400' : 'text-slate-100' },
+                            { l: 'Top 3 posiciones', v: `${f1(conc.top3)}%`, tone: 'text-slate-100' },
+                            { l: 'Nº efectivo de posiciones', v: f1(conc.effN), tone: conc.effN < 4 ? 'text-amber-400' : 'text-slate-100', sub: `de ${rawMetrics.count} reales (índice HHI ${Math.round(conc.hhi)})` }
+                        ].map((s, i) => (
+                            <div key={i} className="bg-slate-950/60 border border-slate-800 rounded-xl p-3">
+                                <div className="text-[9px] uppercase font-bold tracking-wider text-slate-500">{s.l}</div>
+                                <div className={`text-xl font-black font-mono ${s.tone}`}>{s.v}</div>
+                                {s.sub && <div className="text-[9px] text-slate-500 leading-snug">{s.sub}</div>}
                             </div>
-                        );
-                    })()}
+                        ))}
+                    </div>
 
-                    {(() => {
-                        const { years, baseValues, optValues, pesValues } = simulationData;
-                        const pad = { top: 30, right: 40, bottom: 40, left: 75 };
-                        const W = 1000;
-                        const H = 430;
-                        const innerW = W - pad.left - pad.right;
-                        const innerH = H - pad.top - pad.bottom;
+                    {renderScatter()}
 
-                        const allVals = [...baseValues, ...optValues, ...pesValues];
-                        const maxVal = Math.max(...allVals) * 1.05;
-                        const minVal = Math.max(0, Math.min(...allVals) * 0.95);
-                        const range = maxVal - minVal || 1;
-
-                        const getX = (i) => pad.left + (i / years) * innerW;
-                        const getY = (v) => pad.top + innerH - ((v - minVal) / range) * innerH;
-
-                        const buildPoints = (arr) => arr.map((v, i) => `${getX(i)},${getY(v)}`).join(' ');
-
-                        const updateSimTooltip = (e, i, lbl) => {
-                            const container = e.currentTarget.ownerSVGElement?.parentElement || e.currentTarget.closest('div');
-                            const rect = container.getBoundingClientRect();
-                            setSimTooltip({
-                                x: e.clientX - rect.left,
-                                y: e.clientY - rect.top,
-                                cWidth: rect.width,
-                                cHeight: rect.height,
-                                label: lbl,
-                                baseVal: baseValues[i],
-                                optVal: optValues[i],
-                                pesVal: pesValues[i]
-                            });
-                        };
-
-                        return (
-                            <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-full" preserveAspectRatio="none">
-                                {[0, 0.25, 0.5, 0.75, 1].map(pct => {
-                                    const val = minVal + range * pct;
-                                    const y = getY(val);
-                                    return (
-                                        <g key={pct}>
-                                            <line x1={pad.left} y1={y} x2={W - pad.right} y2={y} stroke="#334155" strokeWidth="1" strokeDasharray="4" opacity="0.5" />
-                                            <text x={pad.left - 10} y={y + 4} textAnchor="end" fill="#64748b" fontSize="10" fontFamily="monospace">
-                                                {formatMoney(val, baseCurrency)}
-                                            </text>
-                                        </g>
-                                    );
-                                })}
-
-                                <polyline fill="none" stroke="#10b981" strokeWidth="2.5" points={buildPoints(optValues)} />
-                                <polyline fill="none" stroke="#3b82f6" strokeWidth="3" points={buildPoints(baseValues)} />
-                                <polyline fill="none" stroke="#ef4444" strokeWidth="2.5" points={buildPoints(pesValues)} />
-
-                                {simulationData.labels.map((lbl, i) => (
-                                    <g 
-                                        key={i}
-                                        className="cursor-pointer group"
-                                        onMouseEnter={(e) => updateSimTooltip(e, i, lbl)}
-                                        onMouseMove={(e) => updateSimTooltip(e, i, lbl)}
-                                    >
-                                        <line x1={getX(i)} y1={pad.top} x2={getX(i)} y2={H - pad.bottom} stroke="#38bdf8" strokeWidth="1" strokeDasharray="2" opacity="0.15" />
-                                        <line x1={getX(i)} y1={H - pad.bottom} x2={getX(i)} y2={H - pad.bottom + 6} stroke="#64748b" />
-                                        <text x={getX(i)} y={H - pad.bottom + 18} textAnchor="middle" fill="#94a3b8" fontSize="10" fontWeight="bold">
-                                            {lbl}
-                                        </text>
-                                        <circle cx={getX(i)} cy={getY(baseValues[i])} r="18" fill="transparent" />
-                                        <circle cx={getX(i)} cy={getY(optValues[i])} r="3.5" fill="#10b981" />
-                                        <circle cx={getX(i)} cy={getY(baseValues[i])} r="4" fill="#3b82f6" />
-                                        <circle cx={getX(i)} cy={getY(pesValues[i])} r="3.5" fill="#ef4444" />
-                                    </g>
-                                ))}
-                            </svg>
-                        );
-                    })()}
+                    <div>
+                        <h4 className="text-[11px] font-black uppercase tracking-wider text-slate-300 mb-2">Peso por grupo / estrategia</h4>
+                        <div className="space-y-2">
+                            {groups.map(g => (
+                                <div key={g.name} className="grid grid-cols-12 items-center gap-2 text-xs">
+                                    <div className="col-span-5 sm:col-span-3 truncate text-slate-300" title={g.name}>{g.name} <span className="text-slate-600">({g.count})</span></div>
+                                    <div className="col-span-5 sm:col-span-7 h-2.5 bg-slate-800 rounded-full overflow-hidden">
+                                        <div className="h-full rounded-full" style={{ width: `${Math.min(100, g.weightPct)}%`, background: g.name === 'Sin grupo' ? '#475569' : g.weightPct > 40 ? '#f59e0b' : '#3b82f6' }}></div>
+                                    </div>
+                                    <div className="col-span-2 text-right font-mono font-bold text-slate-200">{f1(g.weightPct)}%</div>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
                 </div>
+            </AuditSection>
 
-                {/* TABLA DE EVOLUCIÓN ANUAL A 2 DECIMALES */}
+            {/* ===== POSICIONES ===== */}
+            <AuditSection id="aud-posiciones" icon={<Icons.Table size={18} />} title="Detalle de posiciones"
+                subtitle="Ordena por cualquier columna. «Contrib.» indica cuántos puntos porcentuales aporta cada posición al retorno total de la cartera.">
                 <div className="overflow-x-auto rounded-xl border border-slate-800">
-                    <table className="w-full text-xs text-right font-mono border-collapse">
+                    <table className="w-full text-xs font-mono border-collapse min-w-[760px]">
                         <thead className="bg-slate-950 text-[10px] uppercase font-bold text-slate-400">
                             <tr>
-                                <th className="p-3 text-left">Año</th>
-                                <th className="p-3 text-blue-400">Escenario Base ({f2(baseRateEffective)}%)</th>
-                                <th className="p-3 text-emerald-400">Escenario Optimista ({f2(optRate)}%)</th>
-                                <th className="p-3 text-red-400">Escenario Pesimista ({f2(pesRate)}%)</th>
+                                {tableCols.map(c => (
+                                    <th key={c.k} className={`p-3 ${c.left ? 'text-left sticky left-0 bg-slate-950 z-10' : 'text-right'}`}>
+                                        <button onClick={() => toggleSort(c.k)} className={`uppercase font-bold tracking-wide hover:text-white transition-colors ${sortKey === c.k ? 'text-emerald-400' : ''}`}>
+                                            {c.label}{sortKey === c.k ? (sortDir === 'asc' ? ' ▲' : ' ▼') : ''}
+                                        </button>
+                                    </th>
+                                ))}
                             </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-800 bg-slate-900/40">
-                            {simulationData.labels.map((lbl, idx) => (
-                                <tr key={idx} className="hover:bg-slate-800/40 transition-colors">
-                                    <td className="p-3 text-left font-sans font-bold text-slate-300">{lbl}</td>
-                                    <td className="p-3 font-bold text-white">{formatMoney(simulationData.baseValues[idx], baseCurrency)}</td>
-                                    <td className="p-3 font-bold text-emerald-300">{formatMoney(simulationData.optValues[idx], baseCurrency)}</td>
-                                    <td className="p-3 font-bold text-red-300">{formatMoney(simulationData.pesValues[idx], baseCurrency)}</td>
+                        <tbody className="divide-y divide-slate-800/80">
+                            {sortedItems.map(it => (
+                                <tr key={it._i} className="group hover:bg-slate-800/40 transition-colors cursor-pointer" onClick={() => { setSelIdx(selIdx === it._i ? null : it._i); goTo('aud-concentracion'); }}>
+                                    <td className="p-3 text-left sticky left-0 bg-slate-900 group-hover:bg-slate-800 z-10 font-sans">
+                                        <div className="font-bold text-slate-100">{it.ticker}</div>
+                                        <div className="text-[10px] text-slate-500 truncate max-w-[150px]">{it.name}{it.group !== 'Sin grupo' ? ` · ${it.group}` : ''}</div>
+                                    </td>
+                                    <td className="p-3 text-right">
+                                        <div className="flex items-center justify-end gap-2">
+                                            <div className="w-14 h-1.5 bg-slate-800 rounded-full overflow-hidden hidden sm:block"><div className="h-full rounded-full" style={{ width: `${(it.weightPct / maxW) * 100}%`, background: it.weightPct > 20 ? '#f59e0b' : '#3b82f6' }}></div></div>
+                                            <span className={it.weightPct > 20 ? 'text-amber-300 font-bold' : 'text-slate-200'}>{f2(it.weightPct)}%</span>
+                                        </div>
+                                    </td>
+                                    <td className="p-3 text-right text-slate-400">{fm(it.cost)}</td>
+                                    <td className="p-3 text-right text-slate-100 font-bold">{fm(it.val)}</td>
+                                    <td className={`p-3 text-right font-bold ${it.plTotal >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>{sgnM(it.plTotal)}</td>
+                                    <td className={`p-3 text-right ${it.retPct >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>{sgn(it.retPct)}%</td>
+                                    <td className={`p-3 text-right ${it.contribPp >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{sgn(it.contribPp)} pp</td>
+                                    <td className="p-3 text-right text-slate-300">{sgn(it.annualRet)}%</td>
                                 </tr>
                             ))}
                         </tbody>
+                        <tfoot className="bg-slate-950 font-bold">
+                            <tr>
+                                <td className="p-3 text-left sticky left-0 bg-slate-950 z-10 font-sans uppercase text-[10px] text-slate-400">Total</td>
+                                <td className="p-3 text-right text-slate-300">100%</td>
+                                <td className="p-3 text-right text-slate-300">{fm(rawMetrics.totalCost)}</td>
+                                <td className="p-3 text-right text-white">{fm(rawMetrics.totalVal)}</td>
+                                <td className={`p-3 text-right ${rawMetrics.totalPl >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>{sgnM(rawMetrics.totalPl)}</td>
+                                <td className={`p-3 text-right ${rawMetrics.totalPlPct >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>{sgn(rawMetrics.totalPlPct)}%</td>
+                                <td className="p-3 text-right text-slate-300">{sgn(rawMetrics.totalPlPct)} pp</td>
+                                <td className="p-3 text-right text-slate-300">{sgn(rawMetrics.globalAnnualReturn)}%</td>
+                            </tr>
+                        </tfoot>
                     </table>
                 </div>
-            </div>
+            </AuditSection>
 
-            {/* SECCIÓN 3: CONCLUSIONES ESTRATÉGICAS Y ACCIONES PRIORITARIAS */}
-            <div className="bg-slate-900/60 p-6 rounded-2xl border border-slate-800 shadow-xl space-y-4">
-                <h3 className="text-sm font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-2 border-b border-slate-800 pb-3">
-                    <span>💡</span> Conclusiones Estratégicas y Acciones Prioritarias
-                </h3>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-slate-300 leading-relaxed">
-                    <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-2.5">
-                        <h4 className="text-[11px] font-black uppercase text-blue-400 tracking-wider">Diagnóstico de Sostenibilidad</h4>
-                        {(() => {
-                            const topHoldings = [...rawMetrics.items].sort((a, b) => b.weightPct - a.weightPct).slice(0, 2);
-                            const topWeightSum = topHoldings.reduce((acc, h) => acc + h.weightPct, 0);
-                            const winners = rawMetrics.items.filter(i => i.retPct > 0);
-                            const losers = rawMetrics.items.filter(i => i.retPct < 0);
-
-                            return (
-                                <ul className="space-y-2 list-disc list-inside">
-                                    <li>
-                                        <strong>Concentración:</strong> {topHoldings.map(h => `${h.ticker} (${f2(h.weightPct)}%)`).join(' + ')} acumulan el <strong>{f2(topWeightSum)}%</strong> de la exposición.
-                                    </li>
-                                    <li>
-                                        <strong>Generadores de Alfa:</strong> {winners.slice(0, 3).map(w => `${w.ticker} (+${f2(w.retPct)}%)`).join(', ') || 'Sin valores positivos'}.
-                                    </li>
-                                    <li>
-                                        <strong>Lastres a vigilar:</strong> {losers.map(l => `${l.ticker} (${f2(l.retPct)}%)`).join(', ') || 'Ninguno en pérdidas'}.
-                                    </li>
-                                    <li>
-                                        <strong>Inyección de Ahorro:</strong> Las aportaciones de <strong>{formatMoney(monthlyContribution, baseCurrency)}/mes</strong> sumarán <strong>{formatMoney(monthlyContribution * 12 * horizonYears, baseCurrency)}</strong> de capital nuevo en {horizonYears} años.
-                                    </li>
-                                </ul>
-                            );
-                        })()}
+            {/* ===== SIMULADOR ===== */}
+            <AuditSection id="aud-simulador" icon={<Icons.TrendingUp size={18} />} title="Simulador de rendimiento futuro"
+                subtitle="Proyecta la cartera con aportaciones mensuales en tres escenarios. Pasa el ratón o toca la gráfica para ver cada año."
+                right={<button onClick={resetSimulator} className="self-start sm:self-auto px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase border border-slate-700 text-slate-400 hover:text-white hover:border-slate-500 transition-colors">Restablecer</button>}>
+                <div className="space-y-5">
+                    {/* Controles */}
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2">
+                            <div className="flex items-baseline justify-between">
+                                <label className="text-[10px] font-black uppercase text-slate-400">Horizonte</label>
+                                <span className="text-sm font-black font-mono text-white">{sim.years} {sim.years === 1 ? 'año' : 'años'}</span>
+                            </div>
+                            <input type="range" min="1" max="40" value={Math.min(sim.years, 40)} onChange={e => setHorizonYears(parseInt(e.target.value) || 1)} className="w-full accent-emerald-500" />
+                            <div className="flex flex-wrap gap-1.5">
+                                {[5, 10, 15, 20, 30].map(y => <button key={y} onClick={() => setHorizonYears(y)} className={chipCls(sim.years === y)}>{y}a</button>)}
+                            </div>
+                        </div>
+                        <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2">
+                            <label className="text-[10px] font-black uppercase text-cyan-400 block">Aportación mensual</label>
+                            <input type="number" min="0" step="50" value={monthlyContribution} onChange={e => setMonthlyContribution(parseFloat(e.target.value) || 0)} className={inputCls} />
+                            <div className="flex flex-wrap gap-1.5">
+                                {[0, 100, 250, 500, 1000].map(v => <button key={v} onClick={() => setMonthlyContribution(v)} className={chipCls(Number(monthlyContribution) === v)}>{v}</button>)}
+                            </div>
+                        </div>
+                        <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2">
+                            <div className="flex items-center justify-between">
+                                <label className="text-[10px] font-black uppercase text-slate-400">Capital inicial</label>
+                                {manualInitialCap !== null
+                                    ? <button onClick={() => setManualInitialCap(null)} className="text-[9px] font-bold text-blue-400 hover:text-white underline" title="Restaurar al valor actual de la cartera">Volver a Auto</button>
+                                    : <span className="text-[9px] font-bold text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 rounded px-1.5">AUTO</span>}
+                            </div>
+                            <input type="number" value={initialCapEffective} onChange={e => { const v = e.target.value; setManualInitialCap(v === '' ? null : parseFloat(v) || 0); }} className={inputCls} />
+                            <div className="flex items-center justify-between pt-1">
+                                <label className="text-[10px] font-black uppercase text-slate-400">Rentabilidad base (%)</label>
+                                {manualBaseRate !== null
+                                    ? <button onClick={() => setManualBaseRate(null)} className="text-[9px] font-bold text-blue-400 hover:text-white underline" title="Restaurar a la tasa calculada automáticamente">Volver a Auto</button>
+                                    : <span className="text-[9px] font-bold text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 rounded px-1.5">AUTO</span>}
+                            </div>
+                            <input type="number" step="0.01" value={baseRateEffective} onChange={e => { const v = e.target.value; setManualBaseRate(v === '' ? null : parseFloat(v) || 0); }} className={inputCls} />
+                        </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3 max-w-md">
+                        <div>
+                            <label className="text-[10px] font-black uppercase text-emerald-400 block mb-1">Ajuste optimista (+%)</label>
+                            <input type="number" step="0.5" value={optimisticDelta} onChange={e => setOptimisticDelta(parseFloat(e.target.value) || 0)} className={inputCls + ' text-emerald-300'} />
+                        </div>
+                        <div>
+                            <label className="text-[10px] font-black uppercase text-red-400 block mb-1">Ajuste pesimista (-%)</label>
+                            <input type="number" step="0.5" value={pessimisticDelta} onChange={e => setPessimisticDelta(parseFloat(e.target.value) || 0)} className={inputCls + ' text-red-300'} />
+                        </div>
                     </div>
 
-                    <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-2.5">
-                        <h4 className="text-[11px] font-black uppercase text-emerald-400 tracking-wider">Acciones Sugeridas de Rebalanceo</h4>
-                        <ul className="space-y-2 list-disc list-inside">
-                            <li>
-                                <strong>Gestión de pesos:</strong> Si alguna posición supera el 20-25% de la cartera, planifica recogidas de beneficios parciales para reducir el riesgo de concentración.
-                            </li>
-                            <li>
-                                <strong>Control de pérdidas:</strong> Audita los activos con rentabilidades negativas continuadas para frenar costes de oportunidad.
-                            </li>
-                            <li>
-                                <strong>Dirección del ahorro:</strong> Canaliza las aportaciones mensuales de {formatMoney(monthlyContribution, baseCurrency)} hacia sectores con dividendos sostenibles o márgenes de seguridad amplios.
-                            </li>
-                            <li>
-                                <strong>Alineación del simulador:</strong> Mantén la tasa base ajustada ({f2(baseRateEffective)}%) periódicamente en base a tu rentabilidad media histórica real.
-                            </li>
+                    {/* Resultados finales por escenario */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        {scenarioCards.map(s => (
+                            <AuditKpi key={s.name} label={`${s.name} · ${f2(s.rate)}%`} value={fm(s.final)} tone={s.tone} accent={s.accent}
+                                sub={`${sgnM(s.final - totalIn)} sobre lo aportado (×${totalIn > 0 ? f2(s.final / totalIn) : '0,00'})`} />
+                        ))}
+                    </div>
+
+                    {renderSimChart()}
+
+                    <details className="rounded-xl border border-slate-800 bg-slate-950/50 overflow-hidden">
+                        <summary className="cursor-pointer select-none px-4 py-3 text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center justify-between hover:bg-slate-900/60">
+                            <span>Tabla de evolución anual</span>
+                            <span className="text-[10px] text-slate-500 font-normal normal-case">Mostrar / ocultar</span>
+                        </summary>
+                        <div className="overflow-x-auto border-t border-slate-800">
+                            <table className="w-full text-xs text-right font-mono border-collapse min-w-[560px]">
+                                <thead className="bg-slate-950 text-[10px] uppercase font-bold text-slate-400">
+                                    <tr>
+                                        <th className="p-3 text-left">Año</th>
+                                        <th className="p-3">Aportado acum.</th>
+                                        <th className="p-3 text-blue-400">Base ({f2(baseRateEffective)}%)</th>
+                                        <th className="p-3 text-emerald-400">Optimista ({f2(optRate)}%)</th>
+                                        <th className="p-3 text-red-400">Pesimista ({f2(pesRate)}%)</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-800 bg-slate-900/40">
+                                    {sim.labels.map((lbl, idx) => (
+                                        <tr key={idx} className="hover:bg-slate-800/40 transition-colors">
+                                            <td className="p-3 text-left font-sans font-bold text-slate-300">{lbl}</td>
+                                            <td className="p-3 text-slate-400">{fm(sim.investedValues[idx])}</td>
+                                            <td className="p-3 font-bold text-white">{fm(sim.baseValues[idx])}</td>
+                                            <td className="p-3 font-bold text-emerald-300">{fm(sim.optValues[idx])}</td>
+                                            <td className="p-3 font-bold text-red-300">{fm(sim.pesValues[idx])}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </details>
+                </div>
+            </AuditSection>
+
+            {/* ===== CONCLUSIONES ESTRATÉGICAS ===== */}
+            <AuditSection id="aud-conclusiones" icon={<Icons.CheckCircle size={18} />} title="Conclusiones estratégicas y plan de acción"
+                subtitle="Análisis generado automáticamente a partir de tus posiciones, los filtros activos y la configuración del simulador.">
+                <div className="space-y-5">
+                    <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
+                        {/* Resumen + semáforo */}
+                        <div className="lg:col-span-3 space-y-4">
+                            <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-2">
+                                <h4 className="text-[11px] font-black uppercase tracking-wider text-blue-400">Resumen ejecutivo</h4>
+                                {insights.summary.map((s, i) => <p key={i} className="text-xs text-slate-300 leading-relaxed">{s}</p>)}
+                            </div>
+                            <div className="space-y-2">
+                                <h4 className="text-[11px] font-black uppercase tracking-wider text-slate-300">Semáforo de auditoría</h4>
+                                {insights.alerts.map((a, i) => {
+                                    const st = AUDIT_SEV[a.sev];
+                                    return (
+                                        <div key={i} className={`flex gap-3 rounded-xl border p-3 ${st.box}`}>
+                                            <span className={`w-2.5 h-2.5 rounded-full mt-1 shrink-0 ${st.dot}`}></span>
+                                            <div className="min-w-0">
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <span className={`text-[9px] font-black tracking-wider ${st.text}`}>{st.label}</span>
+                                                    <span className="text-xs font-bold text-slate-100">{a.title}</span>
+                                                </div>
+                                                <p className="text-[11px] text-slate-400 leading-relaxed mt-0.5">{a.detail}</p>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+
+                        {/* Plan de acción */}
+                        <div className="lg:col-span-2">
+                            <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 h-full">
+                                <h4 className="text-[11px] font-black uppercase tracking-wider text-emerald-400 mb-3">Plan de acción priorizado</h4>
+                                <ol className="space-y-3">
+                                    {insights.actions.map((a, i) => (
+                                        <li key={i} className="flex gap-3 text-xs text-slate-300 leading-relaxed">
+                                            <span className="w-5 h-5 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-black flex items-center justify-center shrink-0 mt-0.5">{i + 1}</span>
+                                            <span>{a}</span>
+                                        </li>
+                                    ))}
+                                </ol>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Lectura del simulador */}
+                    <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
+                        <h4 className="text-[11px] font-black uppercase tracking-wider text-cyan-400">Lectura del simulador a {sim.years} {sim.years === 1 ? 'año' : 'años'} (escenario base)</h4>
+                        <div className="flex h-3 w-full rounded-full overflow-hidden bg-slate-800">
+                            <div style={{ width: `${segInit}%`, background: '#64748b' }} title="Capital inicial"></div>
+                            <div style={{ width: `${segContrib}%`, background: '#22d3ee' }} title="Aportaciones"></div>
+                            <div style={{ width: `${segGrowth}%`, background: '#10b981' }} title="Rentabilidad generada"></div>
+                        </div>
+                        <div className="flex flex-wrap gap-x-5 gap-y-1 text-[11px] text-slate-400">
+                            <span><span className="inline-block w-2 h-2 rounded-full bg-slate-500 mr-1.5"></span>Capital inicial {fm(initialCapEffective)} ({f1(segInit)}%)</span>
+                            <span><span className="inline-block w-2 h-2 rounded-full bg-cyan-400 mr-1.5"></span>Aportaciones {fm(contribTotal)} ({f1(segContrib)}%)</span>
+                            <span><span className="inline-block w-2 h-2 rounded-full bg-emerald-500 mr-1.5"></span>Rentabilidad {fm(Math.max(0, growthBase))} ({f1(segGrowth)}%)</span>
+                        </div>
+                        <ul className="text-xs text-slate-300 leading-relaxed space-y-1.5 list-disc list-inside">
+                            <li>Con {fm(sim.pmt)}/mes y una tasa base del {f2(baseRateEffective)}%, el capital pasaría de {fm(initialCapEffective)} a <strong className="text-white">{fm(finalBase)}</strong>. Si la rentabilidad fuera 0%, tendrías {fm(totalIn)}.</li>
+                            <li>Cada <strong>+1 punto</strong> de rentabilidad anual suma ≈ <strong className="text-emerald-300">{fm(sim.plusOneFinal - finalBase)}</strong> al final del periodo.</li>
+                            <li>La diferencia entre el escenario optimista y el pesimista es de {fm(finalOpt - finalPes)}: ese es el margen de incertidumbre de la proyección.</li>
+                            {segContrib > segGrowth && <li>En este horizonte pesa más lo que ahorras ({f1(segContrib)}%) que lo que rinde la cartera ({f1(segGrowth)}%): mantener la aportación es la palanca principal.</li>}
                         </ul>
                     </div>
+
+                    <p className="text-[10px] text-slate-500 leading-relaxed">Análisis automático y orientativo basado en los datos de tu cartera y en proyecciones simples (rentabilidad constante). No constituye asesoramiento financiero.</p>
                 </div>
-            </div>
+            </AuditSection>
         </div>
     );
 };
