@@ -870,212 +870,523 @@ const StatsBlock = ({ title, data, color, baseCurrency, type, dateRange, denomBa
     );
 };
 
-const StackedWeightsChart = ({ data, baseCurrency }) => {
-          if (!data || data.length === 0) return <div className="text-center text-xs text-slate-500 py-4">Sin datos suficientes</div>;
+const EvolutionPanel = ({ items, baseCurrency, dailyHistory, benchmarks, benchmarkSince, filterType, filterText, filterDateStart, filterDateEnd }) => {
+    const [tab, setTab] = useState('evo');
+    const [range, setRange] = useState('max');
+    const [scale, setScale] = useState('eur');
+    const [withDiv, setWithDiv] = useState(true);
+    const [weightMode, setWeightMode] = useState('mkt');
+    const [mapStatus, setMapStatus] = useState('idle');
+    const [libTick, setLibTick] = useState(0);
+    const lineRef = useRef(null);
+    const mapRef = useRef(null);
+    const donutRef = useRef(null);
 
-          const aggregated = {};
-          data.forEach(d => {
-              if (!aggregated[d.ticker]) aggregated[d.ticker] = { ticker: d.ticker, cost: 0, val: 0, valNoDiv: 0, divs: 0 };
-              aggregated[d.ticker].cost += Math.max(0, d.cost);
-              aggregated[d.ticker].val += Math.max(0, d.val);
-              aggregated[d.ticker].valNoDiv += Math.max(0, d.valNoDiv || 0);
-              aggregated[d.ticker].divs += Math.max(0, d.divs || 0);
-          });
-          const finalData = Object.values(aggregated);
+    const parseISODate = (s) => {
+        if (!s || typeof s !== 'string') return null;
+        const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+        if (!m) return null;
+        return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    };
+    const toISO = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    const todayISO = () => new Date().toISOString().slice(0, 10);
+    const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
-          const totalCost = finalData.reduce((sum, d) => sum + d.cost, 0) || 1;
-          const totalVal = finalData.reduce((sum, d) => sum + d.val, 0) || 1;
-          const totalValNoDiv = finalData.reduce((sum, d) => sum + d.valNoDiv, 0);
-          const totalDivs = finalData.reduce((sum, d) => sum + d.divs, 0);
+    const countryOf = (ticker) => {
+        const t = String(ticker || '').toUpperCase().trim();
+        if (!t) return 'Sin clasificar';
+        if (t.includes('.MC') || t.startsWith('BME:')) return 'España';
+        if (t.includes('.DE') || t.startsWith('XETRA:') || t.startsWith('FRA:')) return 'Alemania';
+        if (t.includes('.PA') || t.startsWith('EPA:') || t.startsWith('PAR:')) return 'Francia';
+        if (t.endsWith('.L') || t.startsWith('LSE:') || t.startsWith('LON:')) return 'Reino Unido';
+        if (t.startsWith('AMS:') || t.endsWith('.AS')) return 'Países Bajos';
+        if (t.startsWith('BIT:') || t.startsWith('MIL:') || t.endsWith('.MI')) return 'Italia';
+        if (t.startsWith('TSE:') || t.startsWith('TYO:') || t.endsWith('.T')) return 'Japón';
+        if (t.startsWith('TSX:') || t.endsWith('.TO')) return 'Canadá';
+        if (t.startsWith('ASX:') || t.endsWith('.AX')) return 'Australia';
+        if (t.startsWith('SWX:') || t.startsWith('VTX:') || t.endsWith('.SW')) return 'Suiza';
+        if (t.startsWith('HKG:') || t.endsWith('.HK')) return 'Hong Kong';
+        if (t.startsWith('NASDAQ:') || t.startsWith('NYSE:') || t.startsWith('AMEX:') || t.startsWith('NYSEARCA:')) return 'Estados Unidos';
+        return 'Sin clasificar';
+    };
+    const COUNTRY_EN = { 'España': 'Spain', 'Alemania': 'Germany', 'Francia': 'France', 'Reino Unido': 'United Kingdom', 'Países Bajos': 'Netherlands', 'Italia': 'Italy', 'Japón': 'Japan', 'Canadá': 'Canada', 'Australia': 'Australia', 'Suiza': 'Switzerland', 'Hong Kong': 'Hong Kong', 'Estados Unidos': 'United States' };
+    const PALETTE = ['#3b82f6', '#0ea5e9', '#14b8a6', '#22c55e', '#84cc16', '#eab308', '#f97316', '#f43f5e', '#a855f7', '#6366f1'];
+    const colorFor = (name, i) => name === 'Sin clasificar' ? '#64748b' : PALETTE[i % PALETTE.length];
 
-          const maxTotal = Math.max(totalCost, totalVal) || 1; // Factor de proporción para la altura real
+    const positionBits = (p) => {
+        const lots = Array.isArray(p.lots) ? p.lots.filter(l => (parseFloat(l.shares) || 0) > 0 && l.date) : [];
+        const buys = [];
+        if (lots.length) {
+            lots.forEach(l => {
+                const shares = parseFloat(l.shares) || 0;
+                const price = parseFloat(l.price) || 0;
+                const fx = parseFloat(l.fx) || 1;
+                const fees = parseFloat(l.fees) || 0;
+                const adj = parseFloat(l.adj) || 0;
+                const cost = (shares * price * fx) + (p.feesIncludedInPrice ? 0 : fees) + adj;
+                const dt = parseISODate(l.date);
+                if (dt) buys.push({ t: dt.getTime(), iso: toISO(dt), cost });
+            });
+        } else if (p.buyDate) {
+            const dt = parseISODate(p.buyDate);
+            const cost = (parseFloat(p.buyPrice) || 0) * (parseFloat(p.shares) || 0) * (parseFloat(p.buyFx) || 1) + (p.feesIncludedInPrice ? 0 : (parseFloat(p.fees) || 0)) + (parseFloat(p.adjustments) || 0);
+            if (dt) buys.push({ t: dt.getTime(), iso: toISO(dt), cost });
+        }
+        const cost = buys.reduce((s, b) => s + b.cost, 0);
+        const isS = !!p.sellDate;
+        const px = isS ? (parseFloat(p.sellPrice) || 0) : (p.isIndex ? (parseFloat(p.currentPrice) || 0) / (parseFloat(p.indexDivisor) || 1) : (parseFloat(p.currentPrice) || 0));
+        const fx = isS ? (parseFloat(p.sellFx) || 1) : (p.isIndex ? (parseFloat(p.buyFx) || 1) : (parseFloat(p.currentFx) || 1));
+        const exitFees = isS ? ((p.sellFeesIncludedInPrice ? 0 : (parseFloat(p.sellFees) || 0)) + (parseFloat(p.sellAdjustments) || 0)) : 0;
+        const market = (px * (parseFloat(p.shares) || 0) * fx) - exitFees;
+        const divs = (p.dividends || []).reduce((s, d) => s + (parseFloat(d.net) || 0), 0);
+        const divEvents = [];
+        (p.dividends || []).forEach(d => {
+            const net = parseFloat(d.net) || 0;
+            if (!d || d.year == null || d.month == null || d.month < 0 || d.month > 11 || !net) return;
+            const dt = new Date(Number(d.year), Number(d.month), 15);
+            divEvents.push({ t: dt.getTime(), iso: toISO(dt), div: net });
+        });
+        const sell = p.sellDate ? parseISODate(p.sellDate) : null;
+        return { ticker: p.ticker || '—', country: countryOf(p.ticker), buys, cost, market, divs, divEvents, sell };
+    };
 
-          const sortedByCost = [...finalData].sort((a, b) => b.cost - a.cost).filter(d => d.cost > 0);
-          const sortedByVal = [...finalData].sort((a, b) => b.val - a.val).filter(d => d.val > 0);
-          
-          const uniqueTickers = Array.from(new Set(finalData.map(d => d.ticker)));
-          const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#a855f7', '#06b6d4', '#f43f5e', '#eab308', '#14b8a6', '#f97316', '#6366f1', '#ef4444', '#84cc16'];
-          const colorMap = {};
-          uniqueTickers.forEach((t, i) => { colorMap[t] = COLORS[i % COLORS.length]; });
+    const model = useMemo(() => {
+        const rowsIn = (items || []).map(positionBits);
+        const flows = [];
+        rowsIn.forEach(p => {
+            p.buys.forEach(b => flows.push({ t: b.t, cost: b.cost, div: 0, sell: false }));
+            if (p.sell) flows.push({ t: p.sell.getTime(), cost: -p.cost, div: 0, sell: true });
+            p.divEvents.forEach(d => flows.push({ t: d.t, cost: 0, div: d.div, sell: false }));
+        });
+        flows.sort((a, b) => a.t - b.t || (a.sell === b.sell ? 0 : a.sell ? 1 : -1));
+        let cost = 0, div = 0;
+        const steps = [];
+        flows.forEach(f => {
+            cost += f.cost;
+            div += f.div;
+            steps.push({ t: f.t, iso: toISO(new Date(f.t)), cost: r2(cost), div: r2(div) });
+        });
 
-          const chartHeight = Math.max(650, uniqueTickers.length * 28);
+        const end = parseISODate(todayISO());
+        let start = steps.length ? new Date(steps[0].t) : new Date(end);
+        const endMs = end.getTime();
+        if (range === '15d') start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - 14);
+        else if (range === '1m') start = new Date(end.getFullYear(), end.getMonth() - 1, end.getDate());
+        else if (range === '3m') start = new Date(end.getFullYear(), end.getMonth() - 3, end.getDate());
+        else if (range === '1y') start = new Date(end.getFullYear() - 1, end.getMonth(), end.getDate());
+        else if (range === '3y') start = new Date(end.getFullYear() - 3, end.getMonth(), end.getDate());
+        if (filterDateStart) { const fs = parseISODate(filterDateStart); if (fs && fs > start) start = fs; }
+        let stop = new Date(end);
+        if (filterDateEnd) { const fe = parseISODate(filterDateEnd); if (fe && fe < stop) stop = fe; }
+        const startMs = start.getTime();
+        const stopMs = stop.getTime();
+        const emptyWindow = startMs > stopMs;
 
-          const renderColumn = (sortedData, total, isCost) => {
-              const heightPct = (total / maxTotal) * 100; // Altura proporcional a la columna mayor
-              return (
-                  <div className="flex flex-col items-center w-1/2 max-w-[320px] h-full">
-                      <div className="text-center mb-4 shrink-0 h-[45px] flex flex-col justify-end">
-                          <div className="text-[10px] font-black text-slate-400 uppercase tracking-widest">{isCost ? 'Capital Invertido' : 'Valor Actual'}</div>
-                          {isCost ? (
-                              <div className="text-sm font-bold text-white mb-1">{formatMoney(total, baseCurrency)}</div>
-                          ) : (
-                              <div className="flex flex-col items-center leading-none mt-1">
-                                  <span className="text-[10px] font-bold text-slate-300">{formatMoney(totalValNoDiv, baseCurrency)}</span>
-                                  <div className="flex items-baseline gap-1 mt-1">
-                                      <span className="text-[10px] text-blue-400 font-bold">+{formatMoney(totalDivs, baseCurrency)}</span>
-                                      <span className="text-slate-500 text-[10px] ml-0.5 mr-0.5">=</span>
-                                      <span className="text-[13px] font-black text-white">{formatMoney(total, baseCurrency)}</span>
-                                  </div>
-                              </div>
-                          )}
-                      </div>
-                      
-                      {/* Contenedor flexible para alinear ambas barras sobre la base inferior */}
-                      <div className="w-full flex-1 flex flex-col justify-end">
-                          <div 
-                              className="w-full flex flex-col border border-slate-700 rounded-lg shadow-2xl bg-slate-800/50 overflow-hidden"
-                              style={{ height: `${heightPct}%` }}
-                          >
-                              {sortedData.map(d => {
-                                  const val = isCost ? d.cost : d.val;
-                                  const pct = (val / total) * 100;
-                                  
-                                  if (pct <= 0) return null;
-                                  
-                                  return (
-                                      <div 
-                                          key={d.ticker}
-                                          title={`${d.ticker}: ${formatMoney(val, baseCurrency)} (${pct.toFixed(2)}%)`}
-                                          className="w-full flex flex-col justify-center items-center text-center border-b border-black/20 hover:brightness-110 transition-all overflow-hidden relative"
-                                          style={{ height: `${pct}%`, backgroundColor: colorMap[d.ticker] }}
-                                      >
-                                          {pct >= 8 ? (
-                                              <div className="flex flex-col leading-none px-1 py-0.5">
-                                                  <span className="text-[10px] font-black text-white drop-shadow-md truncate">{d.ticker}</span>
-                                                  <span className="text-[9px] font-bold text-white/95 drop-shadow-md mt-1">{formatMoney(val, baseCurrency)}</span>
-                                                  <span className="text-[8px] font-black text-white/80 drop-shadow-md mt-0.5">{pct.toFixed(2)}%</span>
-                                              </div>
-                                          ) : pct >= 3 ? (
-                                              <div className="flex flex-row items-center gap-1.5 px-1 whitespace-nowrap">
-                                                  <span className="text-[9px] font-black text-white drop-shadow-md">{d.ticker}</span>
-                                                  <span className="text-[8px] font-bold text-white/95 drop-shadow-md">{formatMoney(val, baseCurrency)}</span>
-                                                  <span className="text-[8px] font-black text-white/80 drop-shadow-md">({pct.toFixed(1)}%)</span>
-                                              </div>
-                                          ) : pct >= 1 ? (
-                                              <div className="flex flex-row items-center gap-1 px-1 whitespace-nowrap">
-                                                  <span className="text-[7.5px] font-black text-white drop-shadow-md">{d.ticker}</span>
-                                                  <span className="text-[7.5px] font-bold text-white/90 drop-shadow-md">{pct.toFixed(1)}%</span>
-                                              </div>
-                                          ) : null}
-                                      </div>
-                                  );
-                              })}
-                          </div>
-                      </div>
-                  </div>
-              );
-          };         
+        const carried = [...steps].reverse().find(s => s.t <= startMs) || { cost: 0, div: 0 };
+        const inside = steps.filter(s => s.t > startMs && s.t <= stopMs);
+        const capitalPts = emptyWindow ? [] : [{ t: startMs, iso: toISO(start), cost: carried.cost, div: carried.div }, ...inside];
+        const lastCap = capitalPts.length ? capitalPts[capitalPts.length - 1] : carried;
+        if (!emptyWindow && (!capitalPts.length || capitalPts[capitalPts.length - 1].t < stopMs)) {
+            capitalPts.push({ t: stopMs, iso: toISO(stop), cost: lastCap.cost, div: lastCap.div });
+        }
 
-          return (
-              <div className="bg-slate-900/50 p-6 rounded-xl border border-slate-800 flex flex-col w-full min-w-[600px]" style={{ height: `${chartHeight}px` }}>
-                  <h4 className="text-[10px] uppercase font-bold text-slate-400 mb-2 text-center tracking-widest shrink-0">Escala 100% Apilada: Proporción Real de Cartera</h4>
-                  <div className="flex-1 flex justify-center gap-12 w-full h-full pb-4">
-                      {renderColumn(sortedByCost, totalCost, true)}
-                      {renderColumn(sortedByVal, totalVal, false)}
-                  </div>
-              </div>
-          );
-      };
+        const textOn = !!(filterText && String(filterText).trim());
+        const fullActive = filterType === 'active' && !textOn;
+        const history = (Array.isArray(dailyHistory) ? dailyHistory : [])
+            .map(h => { const dt = h && parseISODate(h.date); const val = h ? parseFloat(h.val) : NaN; return dt && isFinite(val) ? { t: dt.getTime(), iso: toISO(dt), val } : null; })
+            .filter(Boolean)
+            .sort((a, b) => a.t - b.t);
+        const dedup = [];
+        history.forEach(h => { if (dedup.length && dedup[dedup.length - 1].iso === h.iso) dedup[dedup.length - 1] = h; else dedup.push(h); });
+        const saved = fullActive ? dedup.filter(h => h.t >= startMs && h.t <= stopMs) : [];
 
+        const selectionMarket = r2(rowsIn.reduce((s, p) => s + (p.sell ? 0 : p.market), 0));
+        const selectionDiv = r2(rowsIn.reduce((s, p) => s + p.divs, 0));
+        const cumDivAt = (t) => {
+            let d = 0;
+            steps.forEach(s => { if (s.t <= t) d = s.div; });
+            return d;
+        };
+        let marketPts = saved.map(h => ({ t: h.t, iso: h.iso, val: r2(h.val + (withDiv ? cumDivAt(h.t) : 0)), saved: true }));
+        const todayIn = !emptyWindow && endMs >= startMs && endMs <= stopMs;
+        if (todayIn) {
+            const todayVal = r2((fullActive ? selectionMarket : rowsIn.reduce((s, p) => s + p.market, 0)) + (withDiv ? (fullActive ? cumDivAt(endMs) : selectionDiv) : 0));
+            const idx = marketPts.findIndex(p => p.iso === toISO(end));
+            const point = { t: endMs, iso: toISO(end), val: todayVal, saved: fullActive };
+            if (idx >= 0) marketPts[idx] = point;
+            else if (fullActive || marketPts.length === 0) marketPts.push(point);
+        }
+        marketPts.sort((a, b) => a.t - b.t);
 
-const GeoDistributionMap = ({ data, baseCurrency }) => {
-    const chartRef = useRef(null);
-    const chartInstance = useRef(null);
+        const gapSeries = (pts, pick) => {
+            const out = [];
+            pts.forEach((p, i) => {
+                if (i > 0 && (p.t - pts[i - 1].t) > 4 * 86400000) out.push([toISO(new Date(pts[i - 1].t + 86400000)), null]);
+                out.push([p.iso, pick(p)]);
+            });
+            return out;
+        };
+
+        const capitalSeries = emptyWindow ? [] : capitalPts.map(p => [p.iso, p.cost]);
+        let marketSeries = gapSeries(marketPts, p => p.val);
+        let indexedFrom = null;
+        let indexBase = null;
+        if (scale === 'idx') {
+            const firstM = marketPts.find(p => p.val);
+            if (marketPts.length >= 2 && firstM) {
+                indexBase = firstM.val;
+                indexedFrom = firstM.iso;
+                marketSeries = gapSeries(marketPts, p => indexBase ? r2((p.val / indexBase) * 100) : null);
+                const capBase = indexBase;
+                const capIdx = capitalPts.map(p => [p.iso, capBase ? r2((p.cost / capBase) * 100) : null]);
+                return finish(capIdx, marketSeries, indexBase, indexedFrom, true);
+            }
+            const firstC = capitalPts.find(p => p.cost);
+            indexBase = firstC ? firstC.cost : null;
+            indexedFrom = firstC ? firstC.iso : null;
+            const capIdx = capitalPts.map(p => [p.iso, indexBase ? r2((p.cost / indexBase) * 100) : null]);
+            return finish(capIdx, [], indexBase, indexedFrom, false);
+        }
+        return finish(capitalSeries, marketSeries, null, null, marketPts.length >= 2);
+
+        function finish(cap, mkt, base, fromIso, marketIsPath) {
+            const benchSince = benchmarkSince ? new Date(benchmarkSince) : null;
+            const sp = benchmarks ? (parseFloat(benchmarks.sp500) || 0) : 0;
+            const ib = benchmarks ? (parseFloat(benchmarks.ibex) || 0) : 0;
+            const hasBench = !!(benchmarks && (benchmarks.lastCalc || sp || ib));
+            let benchSeries = [];
+            const anchor = fromIso ? parseISODate(fromIso) : null;
+            const spansBench = scale === 'idx' && marketIsPath && anchor && benchSince && Math.abs(anchor - benchSince) <= 14 * 86400000 && Math.abs(stopMs - endMs) <= 3 * 86400000 && hasBench;
+            if (spansBench) {
+                if (sp) benchSeries.push({ name: 'S&P 500 (acumulado)', color: '#94a3b8', data: [[toISO(stop), r2(100 * (1 + sp / 100))]] });
+                if (ib) benchSeries.push({ name: 'IBEX 35 (acumulado)', color: '#fbbf24', data: [[toISO(stop), r2(100 * (1 + ib / 100))]] });
+            }
+            const totalCost = r2(rowsIn.reduce((s, p) => s + p.cost, 0));
+            const totalMkt = r2(rowsIn.reduce((s, p) => s + p.market, 0));
+            const totalDiv = r2(rowsIn.reduce((s, p) => s + p.divs, 0));
+            const result = r2(totalMkt - totalCost + (withDiv ? totalDiv : 0));
+            const ret = totalCost ? r2((result / totalCost) * 100) : null;
+            const anySold = rowsIn.some(p => p.sell);
+            const typeLabel = filterType === 'sold' ? 'Ventas' : filterType === 'all' ? 'Todo' : 'Activas';
+            const bits = ['Filtro: ' + typeLabel, rowsIn.length + ' valores', baseCurrency || 'EUR'];
+            if (textOn) bits.push(String(filterText).trim());
+            if (filterDateStart || filterDateEnd) bits.push((filterDateStart || '…') + ' → ' + (filterDateEnd || '…'));
+            const sinceTxt = benchSince && !isNaN(benchSince) ? benchSince.toLocaleDateString('es-ES') : null;
+            const benchNote = !hasBench
+                ? 'S&P 500 e IBEX: el tarjetón aún no tiene un acumulado guardado.'
+                : 'S&P 500 ' + formatN(sp) + ' % · IBEX 35 ' + formatN(ib) + ' %' + (sinceTxt ? ' desde ' + sinceTxt : '') + '. Es el acumulado guardado en el tarjetón, no una curva diaria.' + (benchSeries.length ? ' El punto del gráfico solo aparece si el valor de mercado guardado cubre ese mismo periodo.' : '');
+            const marketName = withDiv ? 'Valor de mercado + dividendos' : 'Valor de mercado';
+            const bitsNote = [];
+            if (emptyWindow) bitsNote.push('El filtro de fechas deja este rango vacío.');
+            else if (!fullActive) bitsNote.push('Esta selección no es la cartera activa completa: el histórico diario guardado es el de todas las posiciones abiertas y no se dibuja. El capital sí sigue los lotes de la selección.');
+            else bitsNote.push('El capital se reconstruye con cada lote en su fecha, o con la fecha de compra si la ficha no tiene lotes. El valor de mercado solo une días guardados; si faltan más de cuatro, la línea se corta. No se inventan precios.');
+            if (withDiv && !emptyWindow) bitsNote.push('Los dividendos se sitúan el día 15 del mes registrado y solo se suman al valor en los días que tienen valoración.');
+            if (filterDateStart || filterDateEnd) bitsNote.push('Las fechas del filtro recortan el tramo. Las cifras de arriba siguen siendo la selección entera.');
+            const indexNote = scale === 'idx'
+                ? (marketIsPath
+                    ? ' Base 100 = primer valor de mercado conocido en el rango' + (fromIso ? ' (' + fromIso + ')' : '') + '. El capital usa esa misma base.'
+                    : ' No hay camino de mercado en el rango: la base 100 es el capital invertido, no una rentabilidad.')
+                : '';
+            const agg = {};
+            rowsIn.forEach(p => {
+                if (!agg[p.ticker]) agg[p.ticker] = { ticker: p.ticker, country: p.country, cost: 0, market: 0, divs: 0 };
+                agg[p.ticker].cost += p.cost;
+                agg[p.ticker].market += p.market;
+                agg[p.ticker].divs += p.divs;
+            });
+            const comp = Object.values(agg).map(r => ({ ...r, cost: r2(r.cost), market: r2(r.market), divs: r2(r.divs), result: r2(r.market - r.cost + r.divs) }));
+            const weightOf = (r) => weightMode === 'cost' ? r.cost : weightMode === 'tot' ? (r.market + r.divs) : r.market;
+            comp.sort((a, b) => weightOf(b) - weightOf(a));
+            const countries = {};
+            comp.forEach(r => { countries[r.country] = (countries[r.country] || 0) + r.market; });
+            const countryRows = Object.keys(countries).map(name => ({ name, value: r2(countries[name]) })).sort((a, b) => b.value - a.value);
+            return {
+                emptyWindow, startISO: emptyWindow ? null : toISO(start), endISO: emptyWindow ? null : toISO(stop),
+                capitalSeries: cap, marketSeries: mkt, marketName, benchSeries, benchNote, note: bitsNote.join(' ') + indexNote,
+                kpis: { totalCost, totalMkt, totalDiv, result, ret, anySold },
+                filterLabel: bits.join(' · '),
+                comp, weightOf, countryRows,
+                fullActive, marketIsPath
+            };
+        }
+    }, [items, dailyHistory, benchmarks, benchmarkSince, filterType, filterText, filterDateStart, filterDateEnd, range, scale, withDiv, weightMode]);
 
     useEffect(() => {
-        if (!chartRef.current) return;
+        if (typeof echarts !== 'undefined') return;
+        const id = setInterval(() => { if (typeof echarts !== 'undefined') { setLibTick(t => t + 1); clearInterval(id); } }, 250);
+        return () => clearInterval(id);
+    }, []);
 
-        const initMap = async () => {
-            try {
-                if (!echarts.getMap('world')) {
-                    const mapRes = await fetch('https://raw.githubusercontent.com/apache/echarts/master/test/data/map/json/world.json');
-                    const worldJson = await mapRes.json();
-                    echarts.registerMap('world', worldJson);
+    const lineOption = useMemo(() => {
+        if (!model || model.emptyWindow) return null;
+        const series = [];
+        if (model.capitalSeries.length) {
+            series.push({
+                name: 'Capital invertido', type: 'line', step: 'end', showSymbol: false, connectNulls: false,
+                data: model.capitalSeries, itemStyle: { color: '#94a3b8' }, lineStyle: { color: '#94a3b8', width: 1.6 }
+            });
+        }
+        if (model.marketSeries.length) {
+            series.push({
+                name: model.marketName, type: 'line', showSymbol: model.marketSeries.filter(p => p[1] != null).length <= 24, symbolSize: 7,
+                connectNulls: false, data: model.marketSeries,
+                itemStyle: { color: '#60a5fa' }, lineStyle: { color: '#60a5fa', width: 2.2 },
+                areaStyle: { color: 'rgba(37,99,235,0.14)' }
+            });
+        }
+        model.benchSeries.forEach(b => {
+            series.push({
+                name: b.name, type: 'scatter', data: b.data, symbolSize: 12, itemStyle: { color: b.color },
+                tooltip: { valueFormatter: (v) => formatN(v, 1) }
+            });
+        });
+        if (!series.length) return null;
+        const idx = scale === 'idx';
+        return {
+            backgroundColor: 'transparent', animation: false,
+            tooltip: {
+                trigger: 'axis',
+                backgroundColor: 'rgba(2,6,23,0.96)', borderColor: '#334155',
+                textStyle: { color: '#e2e8f0', fontSize: 12 },
+                formatter: (params) => {
+                    const list = Array.isArray(params) ? params : [params];
+                    const raw = list[0] && list[0].value ? list[0].value[0] : null;
+                    const dt = raw ? parseISODate(String(raw).slice(0, 10)) : null;
+                    const head = dt ? dt.toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric' }) : '';
+                    const body = list.filter(p => p.value && p.value[1] != null).map(p => {
+                        const shown = idx ? formatN(p.value[1], 1) : formatMoney(p.value[1], baseCurrency);
+                        return '<div style="display:flex;justify-content:space-between;gap:16px"><span>' + p.marker + p.seriesName + '</span><b>' + shown + '</b></div>';
+                    }).join('');
+                    return '<div style="font-size:12px"><div style="color:#94a3b8;font-weight:700;margin-bottom:4px">' + head + '</div>' + body + '</div>';
                 }
-                
-                const myChart = echarts.getInstanceByDom(chartRef.current) || echarts.init(chartRef.current);
-                chartInstance.current = myChart;
-
-                const maxVal = Math.max(...data.map(d => d.value), 1);
-
-                const option = {
-                    backgroundColor: 'transparent',
-                    tooltip: {
-                        trigger: 'item',
-                        formatter: (p) => {
-                            if(!p.data || !p.data.value) return `<b>${p.name}</b><br/>Sin Exposición`;
-                            return `<b>${p.name}</b><br/>Invertido: ${formatMoney(p.data.value, baseCurrency)}<br/>Peso: ${formatN(p.data.pct)}%`;
-                        },
-                        backgroundColor: 'rgba(15, 23, 42, 0.95)',
-                        borderColor: '#334155',
-                        textStyle: { color: '#fff', fontSize: 10 }
-                    },
-                    visualMap: {
-                        min: 0,
-                        max: maxVal,
-                        show: false,
-                        inRange: { color: ['#60a5fa', '#3b82f6', '#8b5cf6', '#d946ef', '#f43f5e'] }
-                    },
-                    series: [{
-                        name: 'Exposición',
-                        type: 'map',
-                        map: 'world',
-                        roam: true,
-                        zoom: 1.2,
-                        itemStyle: {
-                            areaColor: '#0f172a',
-                            borderColor: '#475569',
-                            borderWidth: 0.5
-                        },
-                        emphasis: {
-                            itemStyle: { areaColor: '#60a5fa' },
-                            label: { show: false }
-                        },
-                        data: data
-                    }]
-                };
-
-                myChart.setOption(option);
-                window.addEventListener('resize', () => {
-                    if (chartInstance.current) chartInstance.current.resize();
-                });
-            } catch(e) { console.error("Error cargando mapa:", e); }
+            },
+            legend: { bottom: 0, type: 'scroll', textStyle: { color: '#94a3b8', fontSize: 11 } },
+            grid: { left: 8, right: 12, top: 18, bottom: 48, containLabel: true },
+            xAxis: {
+                type: 'time', min: model.startISO, max: model.endISO,
+                axisLabel: {
+                    color: '#94a3b8', hideOverlap: true,
+                    formatter: (val) => {
+                        const d = new Date(val);
+                        const withYear = range === 'max' || range === '3y' || range === '1y';
+                        return d.toLocaleDateString('es-ES', withYear ? { month: 'short', year: '2-digit' } : { day: '2-digit', month: 'short' });
+                    }
+                },
+                axisLine: { lineStyle: { color: '#334155' } }, splitLine: { show: false }
+            },
+            yAxis: {
+                type: 'value', scale: true,
+                axisLabel: {
+                    color: '#64748b',
+                    formatter: (v) => idx ? formatN(v, 0) : (Math.abs(v) >= 1000 ? formatN(v / 1000, 0) + 'k' : formatN(v, 0))
+                },
+                splitLine: { lineStyle: { color: '#1e293b' } }
+            },
+            series
         };
+    }, [model, scale, range, baseCurrency]);
 
-        initMap();
-        
-        return () => {
-            if (chartInstance.current) chartInstance.current.dispose();
+    useEffect(() => {
+        if (tab !== 'evo' || !lineRef.current || !lineOption || typeof echarts === 'undefined') return;
+        const chart = echarts.init(lineRef.current);
+        chart.setOption(lineOption, true);
+        const onResize = () => chart.resize();
+        window.addEventListener('resize', onResize);
+        return () => { window.removeEventListener('resize', onResize); chart.dispose(); };
+    }, [tab, lineOption, libTick]);
+
+    useEffect(() => {
+        if (tab !== 'geo' || !donutRef.current || typeof echarts === 'undefined') return;
+        const rows = model.countryRows || [];
+        const total = rows.reduce((s, r) => s + r.value, 0) || 0;
+        const donut = echarts.init(donutRef.current);
+        donut.setOption({
+            backgroundColor: 'transparent', animation: false,
+            title: { text: formatMoney(total, baseCurrency), subtext: 'En mercado', left: 'center', top: 'center', textStyle: { color: '#e2e8f0', fontSize: 14, fontWeight: 800 }, subtextStyle: { color: '#64748b', fontSize: 10 } },
+            tooltip: { trigger: 'item', backgroundColor: 'rgba(2,6,23,0.96)', borderColor: '#334155', textStyle: { color: '#e2e8f0', fontSize: 12 }, formatter: (p) => p.name + '<br/>' + formatMoney(p.value, baseCurrency) + ' · ' + formatN(p.percent, 1) + ' %' },
+            series: [{ type: 'pie', radius: ['52%', '74%'], center: ['50%', '52%'], label: { show: false }, data: rows.map((r, i) => ({ name: r.name, value: Math.max(0, r.value), itemStyle: { color: colorFor(r.name, i) } })) }]
+        }, true);
+        let map;
+        let cancelled = false;
+        const drawMap = () => {
+            if (cancelled || !mapRef.current || typeof echarts === 'undefined' || !echarts.getMap('world')) return;
+            map = echarts.getInstanceByDom(mapRef.current) || echarts.init(mapRef.current);
+            const data = rows.filter(r => COUNTRY_EN[r.name]).map(r => ({ name: COUNTRY_EN[r.name], value: Math.max(0, r.value) }));
+            const max = Math.max(...data.map(d => d.value), 1);
+            map.setOption({
+                backgroundColor: 'transparent', animation: false,
+                tooltip: { trigger: 'item', backgroundColor: 'rgba(2,6,23,0.96)', borderColor: '#334155', textStyle: { color: '#fff', fontSize: 12 }, formatter: (p) => { if (!p.data || !p.data.value) return p.name; return p.name + '<br/>' + formatMoney(p.data.value, baseCurrency); } },
+                visualMap: { min: 0, max, show: true, left: 8, bottom: 8, text: ['Más', 'Menos'], textStyle: { color: '#94a3b8', fontSize: 10 }, inRange: { color: ['#1e3a8a', '#3b82f6', '#67e8f9'] }, calculable: false },
+                series: [{ type: 'map', map: 'world', roam: true, zoom: 1.15, nameProperty: 'name', data, itemStyle: { areaColor: '#0f172a', borderColor: '#475569', borderWidth: 0.5 }, emphasis: { label: { show: false }, itemStyle: { areaColor: '#60a5fa' } } }]
+            }, true);
+            setMapStatus('ok');
         };
-    }, [data, baseCurrency]);
+        if (echarts.getMap && echarts.getMap('world')) drawMap();
+        else {
+            fetch('https://raw.githubusercontent.com/apache/echarts/5.4.3/test/data/map/json/world.json')
+                .then(r => { if (!r.ok) throw new Error('mapa'); return r.json(); })
+                .then(json => { if (cancelled) return; echarts.registerMap('world', json); drawMap(); })
+                .catch(() => { if (!cancelled) setMapStatus('error'); });
+        }
+        const onResize = () => { donut.resize(); if (map) map.resize(); };
+        window.addEventListener('resize', onResize);
+        return () => { cancelled = true; window.removeEventListener('resize', onResize); donut.dispose(); if (map) map.dispose(); };
+    }, [tab, model, baseCurrency, libTick]);
 
-    return (
-        <div className="bg-slate-900/50 p-4 rounded-xl border border-slate-800 flex flex-col h-full overflow-hidden relative">
-            <h4 className="text-[10px] uppercase font-bold text-slate-400 mb-2 shrink-0">Exposición País (Peso Total)</h4>
-            <div ref={chartRef} className="flex-1 w-full relative"></div>
-        </div>
+    const tabBtn = (id, label) => (
+        <button type="button" onClick={() => setTab(id)} className={`shrink-0 px-3 h-8 rounded-md text-[10px] font-bold uppercase ${tab === id ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}>{label}</button>
     );
-};
+    const segBtn = (on, label, fn) => (
+        <button type="button" onClick={fn} className={`px-2 h-7 rounded text-[10px] font-bold uppercase ${on ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-white'}`}>{label}</button>
+    );
+    const k = model.kpis;
+    const weightSum = (model.comp || []).reduce((s, r) => s + model.weightOf(r), 0) || 1;
+    const geoSum = (model.countryRows || []).reduce((s, r) => s + r.value, 0) || 1;
+    const hk = (model.countryRows || []).find(r => r.name === 'Hong Kong');
 
-
-const CarouselCharts = ({ chartsData, baseCurrency }) => {
     return (
-       <div className="flex overflow-x-auto snap-x snap-mandatory gap-4 pb-4 custom-scrollbar items-start">
-          <div className="snap-center min-w-full lg:min-w-[90%] h-[650px]">
-              <SimpleChart type="line" data={chartsData.evolution} title="Evolución Rendimiento Acumulado (con dividendos)" height={650} color="#10b981" />
-          </div>
-          <div className="snap-center min-w-full lg:min-w-[90%] h-[650px]">
-              <StackedWeightsChart data={chartsData.weightsData} baseCurrency={baseCurrency} />
-          </div>
-          <div className="snap-center min-w-full lg:min-w-[90%] h-[800px] md:h-[650px] flex flex-col md:flex-row gap-4">
-              <div className="flex-1 w-full h-full">
-                  <GeoDistributionMap data={chartsData.geoMapEcharts} baseCurrency={baseCurrency} />
-              </div>  
-              <div className="flex-1 w-full h-full">
-                  <SimpleChart type="pie" data={chartsData.geoDiversification} title="Diversificación por Bolsa / Región" height={650} />
-              </div>           
-          </div>
-       </div>
+        <div className="bg-slate-900/50 border border-slate-800 rounded-xl p-3 md:p-4">
+            <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-2 mb-3">
+                <h3 className="text-sm font-bold text-white uppercase">Gráficas de evolución</h3>
+                <div className="text-[10px] font-bold uppercase text-slate-400">{model.filterLabel}</div>
+            </div>
+            <div className="flex bg-slate-950 rounded-lg border border-slate-800 p-1 gap-1 w-full md:w-fit overflow-x-auto mb-3">
+                {tabBtn('evo', 'Evolución')}
+                {tabBtn('comp', 'Composición')}
+                {tabBtn('geo', 'Geografía')}
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 mb-3">
+                <div className="bg-slate-950 border border-slate-800 rounded-lg p-2">
+                    <div className="text-[10px] font-bold uppercase text-slate-500">{k.anySold ? 'Valor (mercado o venta)' : 'Valor de mercado'}</div>
+                    <div className="text-base font-black text-white">{formatMoney(k.totalMkt, baseCurrency)}</div>
+                </div>
+                <div className="bg-slate-950 border border-slate-800 rounded-lg p-2">
+                    <div className="text-[10px] font-bold uppercase text-slate-500">Capital invertido</div>
+                    <div className="text-base font-black text-white">{formatMoney(k.totalCost, baseCurrency)}</div>
+                </div>
+                <div className="bg-slate-950 border border-slate-800 rounded-lg p-2">
+                    <div className="text-[10px] font-bold uppercase text-slate-500">Resultado</div>
+                    <div className={`text-base font-black ${k.result >= 0 ? 'text-green-400' : 'text-red-400'}`}>{k.result > 0 ? '+' : ''}{formatMoney(k.result, baseCurrency)}</div>
+                    <div className="text-[10px] text-slate-500">{withDiv ? 'Con dividendos ' + formatMoney(k.totalDiv, baseCurrency) : 'Sin dividendos'}</div>
+                </div>
+                <div className="bg-slate-950 border border-slate-800 rounded-lg p-2">
+                    <div className="text-[10px] font-bold uppercase text-slate-500">Rentabilidad</div>
+                    <div className={`text-base font-black ${k.ret == null ? 'text-slate-500' : k.ret >= 0 ? 'text-green-400' : 'text-red-400'}`}>{k.ret == null ? '—' : (k.ret >= 0 ? '+' : '') + formatN(k.ret) + ' %'}</div>
+                    <div className="text-[10px] text-slate-500">Sobre el coste de esta selección</div>
+                </div>
+            </div>
+
+            {tab === 'evo' && (
+                <div>
+                    <div className="flex flex-wrap gap-2 items-center mb-2">
+                        <div className="flex bg-slate-950 border border-slate-800 rounded-lg p-0.5 overflow-x-auto max-w-full">
+                            {[['15d', '15D'], ['1m', '1M'], ['3m', '3M'], ['1y', '1A'], ['3y', '3A'], ['max', 'Máx']].map(([id, label]) => (
+                                <span key={id}>{segBtn(range === id, label, () => setRange(id))}</span>
+                            ))}
+                        </div>
+                        <label className="flex items-center gap-1.5 text-[10px] font-bold uppercase text-slate-300 bg-slate-950 border border-slate-800 rounded-lg px-2 h-8">
+                            <input type="checkbox" checked={withDiv} onChange={(e) => setWithDiv(e.target.checked)} className="accent-blue-500" /> Con dividendos
+                        </label>
+                        <div className="flex bg-slate-950 border border-slate-800 rounded-lg p-0.5">
+                            {segBtn(scale === 'idx', 'Base 100', () => setScale('idx'))}
+                            {segBtn(scale === 'eur', 'Euros', () => setScale('eur'))}
+                        </div>
+                    </div>
+                    {lineOption ? <div ref={lineRef} className="w-full h-[300px] md:h-[420px]" /> : <div className="text-xs text-slate-500 py-8 text-center">Sin puntos en este rango.</div>}
+                    <p className="text-[11px] text-slate-500 leading-relaxed mt-2">{model.note}</p>
+                    <p className="text-[11px] text-slate-400 leading-relaxed mt-1">{model.benchNote}</p>
+                </div>
+            )}
+
+            {tab === 'comp' && (
+                <div>
+                    <div className="flex flex-wrap gap-2 items-center mb-2">
+                        <div className="flex bg-slate-950 border border-slate-800 rounded-lg p-0.5">
+                            {segBtn(weightMode === 'mkt', 'Valor de mercado', () => setWeightMode('mkt'))}
+                            {segBtn(weightMode === 'tot', 'Valor + dividendos', () => setWeightMode('tot'))}
+                            {segBtn(weightMode === 'cost', 'Coste', () => setWeightMode('cost'))}
+                        </div>
+                        <span className="text-[10px] font-bold uppercase text-slate-500">La barra es el peso dentro de esta selección</span>
+                    </div>
+                    <div className="overflow-x-auto">
+                        <table className="w-full min-w-[720px] text-xs">
+                            <thead>
+                                <tr className="text-[10px] uppercase text-slate-500 border-b border-slate-800">
+                                    <th className="text-left font-bold py-2 pr-2">Ticker</th>
+                                    <th className="text-left font-bold py-2 pr-2">Peso</th>
+                                    <th className="text-right font-bold py-2 px-2">Coste</th>
+                                    <th className="text-right font-bold py-2 px-2">Mercado</th>
+                                    <th className="text-right font-bold py-2 px-2">Dividendos</th>
+                                    <th className="text-right font-bold py-2 pl-2">Resultado</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {(model.comp || []).map(r => {
+                                    const pct = (model.weightOf(r) / weightSum) * 100;
+                                    return (
+                                        <tr key={r.ticker} className="border-b border-slate-800/70">
+                                            <td className="py-1.5 pr-2 font-bold text-white">{r.ticker}</td>
+                                            <td className="py-1.5 pr-2">
+                                                <div className="flex items-center gap-2">
+                                                    <div className="flex-1 h-2 bg-slate-800 rounded-full overflow-hidden min-w-[80px]"><div className="h-full bg-blue-400" style={{ width: Math.max(0, Math.min(100, pct)) + '%' }} /></div>
+                                                    <span className="text-slate-300 w-12 text-right">{formatN(pct, 1)}%</span>
+                                                </div>
+                                            </td>
+                                            <td className="py-1.5 px-2 text-right text-slate-300">{formatMoney(r.cost, baseCurrency)}</td>
+                                            <td className="py-1.5 px-2 text-right text-slate-200">{formatMoney(r.market, baseCurrency)}</td>
+                                            <td className="py-1.5 px-2 text-right text-blue-300">{formatMoney(r.divs, baseCurrency)}</td>
+                                            <td className={`py-1.5 pl-2 text-right font-bold ${r.result >= 0 ? 'text-green-400' : 'text-red-400'}`}>{formatMoney(r.result, baseCurrency)}</td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-2">El peso de mercado no mete los dividendos. El modo «Valor + dividendos» sí. El resultado de la fila siempre incluye los dividendos cobrados.</p>
+                </div>
+            )}
+
+            {tab === 'geo' && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-xs min-w-[320px]">
+                            <thead>
+                                <tr className="text-[10px] uppercase text-slate-500 border-b border-slate-800">
+                                    <th className="text-left font-bold py-2">País</th>
+                                    <th className="text-left font-bold py-2">Peso de mercado</th>
+                                    <th className="text-right font-bold py-2">Valor</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {(model.countryRows || []).map((r, i) => {
+                                    const pct = (r.value / geoSum) * 100;
+                                    return (
+                                        <tr key={r.name} className="border-b border-slate-800/70">
+                                            <td className="py-1.5 text-white font-bold"><span className="inline-block w-2 h-2 rounded-full mr-2" style={{ background: colorFor(r.name, i) }} />{r.name}</td>
+                                            <td className="py-1.5">
+                                                <div className="flex items-center gap-2">
+                                                    <div className="flex-1 h-2 bg-slate-800 rounded-full overflow-hidden"><div className="h-full" style={{ width: pct + '%', background: colorFor(r.name, i) }} /></div>
+                                                    <span className="text-slate-300 w-12 text-right">{formatN(pct, 1)}%</span>
+                                                </div>
+                                            </td>
+                                            <td className="py-1.5 text-right text-slate-200">{formatMoney(r.value, baseCurrency)}</td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                    <div>
+                        <div ref={donutRef} className="w-full h-[260px]" />
+                        {mapStatus !== 'error' && <div ref={mapRef} className="w-full h-[260px]" />}
+                        {mapStatus === 'error' && <p className="text-[11px] text-slate-400 mt-2">El mapa no se ha podido cargar. La lista y el anillo siguen con la misma clasificación.</p>}
+                        {hk && hk.value > 0 && <p className="text-[11px] text-slate-500 mt-2">Hong Kong figura como Hong Kong en la lista y en el anillo. El mapa base no trae ese territorio, así que no se pinta dentro de China.</p>}
+                        {(model.countryRows || []).some(r => r.name === 'Sin clasificar') && <p className="text-[11px] text-slate-500 mt-1">Lo que no lleva mercado reconocible queda en Sin clasificar y no entra en el mapa.</p>}
+                    </div>
+                </div>
+            )}
+        </div>
     );
 };
 
@@ -6798,7 +7109,6 @@ INSTRUCCIONES PARA TU ANÁLISIS:
     const r2 = (n) => Math.round((parseFloat(n) || 0) * 100) / 100;
     const formatDateES = (d) => { if(!d) return ''; const date = new Date(d); return `${date.getDate().toString().padStart(2,'0')}-${(date.getMonth()+1).toString().padStart(2,'0')}-${date.getFullYear()}`; };
     const cleanVal = (v) => { if (typeof v === 'number') return v; const n = parseFloat(String(v).replace(/[^0-9.-]/g, '')); return isNaN(n) ? 0 : n; };
-    const getRegion = (ticker) => { if (!ticker) return 'S/D'; if (ticker.includes(':')) return ticker.split(':')[0].toUpperCase(); const t = ticker.toUpperCase(); if (t.endsWith('.MC')) return 'BME (ES)'; if (t.endsWith('.DE')) return 'XETRA (DE)'; if (t.endsWith('.PA')) return 'EURONEXT (FR)'; if (t.endsWith('.L')) return 'LSE (UK)'; return 'US/OTROS'; };
     const isISIN = (str) => /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/i.test(String(str).trim());
     const toggleView = (key) => setVisibleSections(prev => ({...prev, [key]: !prev[key]}));
 
@@ -7095,24 +7405,26 @@ INSTRUCCIONES PARA TU ANÁLISIS:
     }, [showEvolution]); 
 
     useEffect(() => {
-        if (!stats || !stats.active) return;
+        if (simulationMode !== 'off') return;
         const todayStr = new Date().toISOString().slice(0, 10);
-        const currentValuation = stats.active.cur;
-
+        let currentValuation = 0;
+        (effectivePortfolio || []).forEach(p => {
+            if (p.sellDate || p.isActive === false) return;
+            const eP = p.isIndex ? (parseFloat(p.currentPrice) || 0) / (parseFloat(p.indexDivisor) || 1) : (parseFloat(p.currentPrice) || 0);
+            const eF = p.isIndex ? (parseFloat(p.buyFx) || 1) : (parseFloat(p.currentFx) || 1);
+            currentValuation += eP * (parseFloat(p.shares) || 0) * eF;
+        });
         if (currentValuation > 0) {
             setDailyHistory(prev => {
-                const newHistory = [...prev];
+                const newHistory = Array.isArray(prev) ? [...prev] : [];
                 const existingIndex = newHistory.findIndex(h => h.date === todayStr);
-                if (existingIndex >= 0) {
-                    newHistory[existingIndex].val = currentValuation;
-                } else {
-                    newHistory.push({ date: todayStr, val: currentValuation });
-                }
-                if (newHistory.length > 30) return newHistory.slice(newHistory.length - 30);
+                if (existingIndex >= 0) newHistory[existingIndex] = { ...newHistory[existingIndex], date: todayStr, val: currentValuation };
+                else newHistory.push({ date: todayStr, val: currentValuation });
+                newHistory.sort((a, b) => String(a.date).localeCompare(String(b.date)));
                 return newHistory;
             });
         }
-    }, [stats?.active?.cur]);
+    }, [effectivePortfolio, simulationMode]);
 
  
     const historicalStats = useMemo(() => {
@@ -7159,70 +7471,21 @@ INSTRUCCIONES PARA TU ANÁLISIS:
 
     const activeFilteredPortfolio = useMemo(() => { return visiblePortfolio; }, [visiblePortfolio]); 
 
-    const chartsData = useMemo(() => { 
-        const weightsData = activeFilteredPortfolio.filter(p => !p.sellDate).map(p => {
-            const cost = (p.buyPrice * p.shares * p.buyFx) + (p.feesIncludedInPrice ? 0 : (p.fees || 0)) + (p.adjustments || 0);
-            const curP = p.isIndex ? p.currentPrice / (p.indexDivisor||1) : p.currentPrice;
-            const curF = p.isIndex ? p.buyFx : p.currentFx;
-            const divs = (p.dividends || []).reduce((a,b) => a + b.net, 0); 
-            const valNoDiv = (curP * p.shares * curF); // Valor puro sin dividendos
-            const val = valNoDiv + divs; // Total con dividendos
-            return { ticker: p.ticker, cost, val, valNoDiv, divs }; // Pasamos los datos desglosados
+    const chartPortfolio = useMemo(() => {
+        return effectivePortfolio.filter(p => {
+            if (p.isActive === false) return false;
+            if (filterType === 'active' && p.sellDate) return false;
+            if (filterType === 'sold' && !p.sellDate) return false;
+            if (filterText) {
+                const txt = filterText.toUpperCase();
+                const matchTicker = (p.ticker || '').toUpperCase().includes(txt);
+                const matchName = (p.name || '').toUpperCase().includes(txt);
+                const matchGroup = (p.group || '').toUpperCase().includes(txt);
+                if (!matchTicker && !matchName && !matchGroup) return false;
+            }
+            return true;
         });
-
-        const geoMap = {}; 
-        activeFilteredPortfolio.filter(p => !p.sellDate).forEach(p => { const region = getRegion(p.ticker); const val = ((p.currentPrice / (p.isIndex ? p.indexDivisor||1 : 1)) * p.shares * (p.isIndex ? p.buyFx : p.currentFx)); geoMap[region] = (geoMap[region] || 0) + val; }); 
-       
-        const geoDiversification = Object.keys(geoMap).map(k => ({ label: k, value: geoMap[k] })).sort((a,b) => b.value - a.value); 
-        
-       const countryMap = {};
-        activeFilteredPortfolio.filter(p => !p.sellDate).forEach(p => { 
-            const tUpper = p.ticker.toUpperCase();
-            let country = 'United States'; // Por defecto asume mercado americano
-            if(tUpper.includes('.MC') || tUpper.startsWith('BME:')) country = 'Spain';
-            else if(tUpper.includes('.DE') || tUpper.startsWith('XETRA:') || tUpper.startsWith('FRA:')) country = 'Germany';
-            else if(tUpper.includes('.PA') || tUpper.startsWith('EPA:')) country = 'France';
-            else if(tUpper.includes('.L') || tUpper.startsWith('LSE:') || tUpper.startsWith('LON:')) country = 'United Kingdom';
-            else if(tUpper.startsWith('AMS:')) country = 'Netherlands';
-            else if(tUpper.startsWith('BIT:') || tUpper.startsWith('MIL:')) country = 'Italy';
-            else if(tUpper.startsWith('TSE:') || tUpper.startsWith('TYO:')) country = 'Japan';
-            else if(tUpper.startsWith('TSX:')) country = 'Canada';
-            else if(tUpper.startsWith('ASX:')) country = 'Australia';
-            else if(tUpper.startsWith('SWX:') || tUpper.startsWith('VTX:')) country = 'Switzerland';
-            else if(tUpper.startsWith('HKG:')) country = 'China';
-
-            const val = ((p.currentPrice / (p.isIndex ? p.indexDivisor||1 : 1)) * p.shares * (p.isIndex ? p.buyFx : p.currentFx)); 
-            countryMap[country] = (countryMap[country] || 0) + val;
-        });
-        
-        const totalGeoVal = Object.values(countryMap).reduce((a,b) => a+b, 0) || 1;
-        const geoMapEcharts = Object.keys(countryMap).map(k => ({ 
-            name: k, 
-            value: countryMap[k],
-            pct: (countryMap[k] / totalGeoVal) * 100
-        }));
-   
-        const events = activeFilteredPortfolio.map(p => { 
-            const isSold = !!p.sellDate; 
-            const date = isSold ? p.sellDate : p.buyDate; 
-            const cost = (p.buyPrice * p.shares * p.buyFx) + (p.feesIncludedInPrice ? 0 : (p.fees || 0)) + (p.adjustments || 0); 
-            const curP = isSold ? p.sellPrice : (p.isIndex ? p.currentPrice / (p.indexDivisor||1) : p.currentPrice); 
-            const curF = isSold ? p.sellFx : (p.isIndex ? p.buyFx : p.currentFx); 
-            const divs = (p.dividends || []).reduce((a,b) => a + b.net, 0); 
-            
-            const value = isSold 
-                ? (((p.sellPrice * p.shares * p.sellFx) - (p.sellFeesIncludedInPrice ? 0 : (p.sellFees || 0)) - (p.sellAdjustments || 0)) - cost + divs) 
-                : ((curP * p.shares * curF) - cost + divs); 
-                
-            return { date, value, cost, label: p.ticker }; 
-        }).sort((a,b) => new Date(a.date) - new Date(b.date)); 
-        
-        let accVal = 0; let accCost = 0; 
-        const evolution = events.map(e => { accVal += e.value; accCost += e.cost; const roi = accCost !== 0 ? ((accVal) / accCost) * 100 : 0; return { label: e.date, value: accVal, extraPct: r2(roi) }; }); 
-        
-        return { weightsData, geoDiversification, evolution, geoMapEcharts }; 
-    }, [activeFilteredPortfolio]);  
-     
+    }, [effectivePortfolio, filterType, filterText]);
 
     const divergingData = useMemo(() => { 
         return activeFilteredPortfolio.map(p => { 
@@ -9230,7 +9493,21 @@ const handleSellSubmit = () => {
                 </div>
             )}    
         
-            {visibleSections.charts && (<div className="fade-in"><CarouselCharts chartsData={chartsData} baseCurrency={baseCurrency} /></div>)}
+            {visibleSections.charts && (
+                <div className="fade-in">
+                    <EvolutionPanel
+                        items={chartPortfolio}
+                        baseCurrency={baseCurrency}
+                        dailyHistory={dailyHistory}
+                        benchmarks={inflacionData}
+                        benchmarkSince={historicalStats.consolidated.first}
+                        filterType={filterType}
+                        filterText={filterText}
+                        filterDateStart={filterDateStart}
+                        filterDateEnd={filterDateEnd}
+                    />
+                </div>
+            )}
 
 <Modal isOpen={isModalOpen} title={
     editingId ? (
